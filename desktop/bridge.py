@@ -49,6 +49,7 @@ class _Task(QRunnable):
 
 class Bridge(QObject):
     apiKeyResult = Signal(bool, str)
+    ollamaResult = Signal(bool, str)
     terminalData = Signal(int, str)
     chatResult = Signal(bool, str)
     reviewApproveResult = Signal(bool, str)
@@ -80,6 +81,18 @@ class Bridge(QObject):
         success = bool(data.get("success"))
         message = data.get("message") if success else data.get("error", "Something went wrong.")
         self.apiKeyResult.emit(success, message)
+
+    @Slot()
+    def connectOllama(self):
+        task = _Task(service.connect_ollama, (), self, "deliverOllamaResult")
+        self._pool.start(task)
+
+    @Slot(str)
+    def deliverOllamaResult(self, payload):
+        data = json.loads(payload)
+        success = bool(data.get("success"))
+        message = data.get("message") if success else data.get("error", "Something went wrong.")
+        self.ollamaResult.emit(success, message)
 
     @Slot(result=str)
     def selectProjectFolder(self):

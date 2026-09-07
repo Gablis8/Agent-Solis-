@@ -152,6 +152,11 @@ def generate_chat_response(messages, model=None):
     if not messages:
         return {"success": False, "error": "No messages to send."}
 
+    if config_manager.get_provider() == config_manager.PROVIDER_OLLAMA:
+        from backend import ollama_client
+
+        return ollama_client.generate_chat_response(messages, model=model)
+
     api_key = config_manager.get_api_key()
     if not api_key:
         return {"success": False, "error": "Gemini API key is not configured."}
