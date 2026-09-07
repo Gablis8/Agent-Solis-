@@ -9,7 +9,6 @@ from winpty.enums import Backend
 logger = logging.getLogger(__name__)
 
 TERM_OPENCODE = 1
-TERM_GIT = 2
 
 INIT_DELAY = 0.5
 
@@ -97,7 +96,6 @@ class TerminalManager:
         self.on_data = on_data
         self._terminals = {
             TERM_OPENCODE: Terminal(TERM_OPENCODE, self._emit),
-            TERM_GIT: Terminal(TERM_GIT, self._emit),
         }
 
     def _emit(self, term_id, text):

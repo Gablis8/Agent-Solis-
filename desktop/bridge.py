@@ -51,6 +51,8 @@ class Bridge(QObject):
     apiKeyResult = Signal(bool, str)
     terminalData = Signal(int, str)
     chatResult = Signal(bool, str)
+    reviewApproveResult = Signal(bool, str)
+    reviewFeedbackResult = Signal(bool, str)
     viewportResized = Signal(int, int)
 
     def __init__(self, parent=None):
@@ -116,6 +118,24 @@ class Bridge(QObject):
         success = bool(data.get("success"))
         result = data.get("text") if success else data.get("error", "Gemini API request failed.")
         self.chatResult.emit(success, result)
+
+    @Slot()
+    def reviewApprove(self):
+        self._pool.start(_Task(service.review_approve, (), self, "deliverReviewApproveResult"))
+
+    @Slot(str)
+    def deliverReviewApproveResult(self, payload):
+        data = json.loads(payload)
+        self.reviewApproveResult.emit(bool(data.get("success")), payload)
+
+    @Slot(str)
+    def reviewFeedback(self, text):
+        self._pool.start(_Task(service.review_reject_feedback, (text,), self, "deliverReviewFeedbackResult"))
+
+    @Slot(str)
+    def deliverReviewFeedbackResult(self, payload):
+        data = json.loads(payload)
+        self.reviewFeedbackResult.emit(bool(data.get("success")), payload)
 
     def _on_terminal_data(self, term_id, text):
         QMetaObject.invokeMethod(

@@ -148,6 +148,7 @@
       return;
     }
     showScreen("main");
+    resetReviewPanel();
     initTerminalsIfNeeded();
   }
 
@@ -252,23 +253,17 @@
 
   function initTerminalsIfNeeded() {
     setLoadingChat(false);
-    if (terminals[1] && terminals[2]) {
+    if (terminals[1]) {
       requestAnimationFrame(function () {
         fitTerminal(1);
-        fitTerminal(2);
       });
       return;
     }
     makeTerminal(1);
-    makeTerminal(2);
     var t1 = terminals[1];
-    var t2 = terminals[2];
     requestAnimationFrame(function () {
       fitTerminal(1);
-      fitTerminal(2);
-      var cols = Math.max(t1.cols, t2.cols);
-      var rows = Math.max(t1.rows, t2.rows);
-      bridge.startTerminals(cols, rows);
+      bridge.startTerminals(t1.cols, t1.rows);
     });
   }
 
@@ -322,11 +317,168 @@
     chatInput.focus();
   }
 
+  // ---------- Review panel ----------
+
+  var reviewIdle = document.getElementById("review-idle");
+  var reviewReject = document.getElementById("review-reject-input");
+  var reviewStatus = document.getElementById("review-status");
+  var reviewStatusText = document.getElementById("review-status-text");
+  var reviewPromptBox = document.getElementById("review-prompt-box");
+  var reviewPromptOutput = document.getElementById("review-prompt-output");
+  var reviewApproveBtn = document.getElementById("review-approve-btn");
+  var reviewRejectBtn = document.getElementById("review-reject-btn");
+  var reviewSendBtn = document.getElementById("review-send-btn");
+  var reviewCancelBtn = document.getElementById("review-cancel-btn");
+  var reviewDoneBtn = document.getElementById("review-done-btn");
+  var reviewFeedbackInput = document.getElementById("review-feedback-input");
+
+  // UI state machine: IDLE / REJECT_INPUT / CHECKPOINT_SAVING /
+  // (APPROVED shown as status) / FIX_PROMPT_GENERATING / FIX_PROMPT_READY / ERROR
+  var reviewBusy = false;
+
+  function resetReviewPanel() {
+    reviewBusy = false;
+    reviewPromptOutput.value = "";
+    showReviewState("IDLE");
+    showReviewStatus("", "");
+  }
+
+  function showReviewState(state) {
+    reviewIdle.hidden = state !== "IDLE";
+    reviewReject.hidden = state !== "REJECT_INPUT";
+    reviewPromptBox.hidden = state !== "FIX_PROMPT_READY";
+    if (state === "REJECT_INPUT") {
+      reviewFeedbackInput.value = "";
+      reviewFeedbackInput.focus();
+    }
+  }
+
+  function showReviewStatus(text, kind) {
+    if (!text) {
+      reviewStatus.hidden = true;
+      reviewStatusText.textContent = "";
+      reviewStatus.className = "review-status";
+      return;
+    }
+    reviewStatus.hidden = false;
+    reviewStatusText.textContent = text;
+    reviewStatus.className =
+      "review-status review-status-" + (kind || "pending");
+  }
+
+  function setReviewBusy(busy) {
+    reviewBusy = busy;
+    [reviewApproveBtn, reviewRejectBtn, reviewSendBtn, reviewCancelBtn, reviewDoneBtn]
+      .forEach(function (btn) {
+        btn.disabled = busy;
+      });
+    reviewFeedbackInput.disabled = busy;
+    reviewApproveBtn.classList.toggle("review-working", busy);
+    reviewRejectBtn.classList.toggle("review-working", busy);
+  }
+
+  function handleReviewApprove() {
+    if (reviewBusy) {
+      return;
+    }
+    resetReviewPanel();
+    setReviewBusy(true);
+    showReviewState("CHECKPOINT_SAVING");
+    showReviewStatus("Checkpoint olu\u015furuluyor...", "pending");
+    bridge.reviewApprove();
+  }
+
+  function onReviewApprove(success, payloadJson) {
+    var data = {};
+    try {
+      data = JSON.parse(payloadJson);
+    } catch (e) {
+      data = {};
+    }
+    setReviewBusy(false);
+    if (success && data.success && data.hash) {
+      showReviewState("IDLE");
+      showReviewStatus(
+        "\u2713 APPROVED \u00b7 Checkpoint saved \u00b7 " + data.hash.substring(0, 8),
+        "success"
+      );
+    } else {
+      showReviewState("IDLE");
+      showReviewStatus("\u2717 " + (data.error || "Checkpoint olu\u015fturulamad\u0131."), "error");
+    }
+  }
+
+  function handleReviewReject() {
+    if (reviewBusy) {
+      return;
+    }
+    showReviewState("REJECT_INPUT");
+    showReviewStatus("", "");
+  }
+
+  function handleReviewCancel() {
+    if (reviewBusy) {
+      return;
+    }
+    showReviewState("IDLE");
+    showReviewStatus("", "");
+  }
+
+  function handleReviewSend() {
+    if (reviewBusy) {
+      return;
+    }
+    var text = reviewFeedbackInput.value.trim();
+    if (!text) {
+      showReviewStatus("Feedback bo\u015f olamaz.", "error");
+      reviewFeedbackInput.focus();
+      return;
+    }
+    setReviewBusy(true);
+    showReviewState("FIX_PROMPT_GENERATING");
+    showReviewStatus("Gemini FIX PROMPT olu\u015fturuyor...", "pending");
+    bridge.reviewFeedback(text);
+  }
+
+  function onReviewFeedback(success, payloadJson) {
+    var data = {};
+    try {
+      data = JSON.parse(payloadJson);
+    } catch (e) {
+      data = {};
+    }
+    setReviewBusy(false);
+    if (success && data.success && data.prompt) {
+      reviewPromptOutput.value = data.prompt;
+      showReviewState("FIX_PROMPT_READY");
+      showReviewStatus("\u2713 FIX PROMPT haz\u0131r \u2014 OpenCode Agent\u2019a g\u00f6ndermek i\u00e7in kopyala.", "success");
+    } else {
+      showReviewState("IDLE");
+      showReviewStatus("\u2717 " + (data.error || "FIX PROMPT olu\u015fturulamad\u0131."), "error");
+    }
+  }
+
+  function handleReviewDone() {
+    if (reviewBusy) {
+      return;
+    }
+    showReviewState("IDLE");
+    reviewPromptOutput.value = "";
+    showReviewStatus("", "");
+  }
+
+  reviewApproveBtn.addEventListener("click", handleReviewApprove);
+  reviewRejectBtn.addEventListener("click", handleReviewReject);
+  reviewSendBtn.addEventListener("click", handleReviewSend);
+  reviewCancelBtn.addEventListener("click", handleReviewCancel);
+  reviewDoneBtn.addEventListener("click", handleReviewDone);
+
   // ---------- Routing ----------
 
   function routeByState(state) {
     if (state === "READY") {
       showScreen("main");
+      resetReviewPanel();
       initTerminalsIfNeeded();
     } else if (state === "GEMINI_CONFIGURED") {
       showScreen("workspace");
@@ -373,6 +525,8 @@
     bridge.apiKeyResult.connect(onApiKeyResult);
     bridge.terminalData.connect(onTerminalData);
     bridge.chatResult.connect(onChatResult);
+    bridge.reviewApproveResult.connect(onReviewApprove);
+    bridge.reviewFeedbackResult.connect(onReviewFeedback);
     bridge.viewportResized.connect(onViewportResized);
 
     bridge.getState(function (stateJson) {

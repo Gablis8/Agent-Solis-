@@ -84,10 +84,42 @@
           </div>
         </aside>
         <div class="divider"></div>
-        <div class="term-col">
-          <div class="term-header">git</div>
-          <div id="term2" class="term-host"></div>
-        </div>
+        <aside class="review-panel">
+          <div class="review-header">Version Review</div>
+          <div class="review-body">
+            <div id="review-idle">
+              <button id="review-approve-btn" class="review-btn review-approve" type="button">&#10003; BE&#286;END&#304;M</button>
+              <button id="review-reject-btn" class="review-btn review-reject" type="button">&#10007; BE&#286;ENMED&#304;M</button>
+            </div>
+            <div id="review-reject-input" hidden>
+              <textarea
+                id="review-feedback-input"
+                class="review-feedback-input"
+                rows="7"
+                placeholder="Sorunu / istedi&#287;in de&#287;i&#351;ikli&#287;i buraya yaz..."
+                spellcheck="false"
+              ></textarea>
+              <div class="review-actions">
+                <button id="review-send-btn" class="review-btn review-send" type="button">G&#214;NDER</button>
+                <button id="review-cancel-btn" class="review-btn review-cancel" type="button">&#304;PTAL</button>
+              </div>
+            </div>
+            <div id="review-status" class="review-status review-status-pending" hidden>
+              <span id="review-status-text"></span>
+            </div>
+            <div id="review-prompt-box" hidden>
+              <div class="review-prompt-label">FIX PROMPT &#8212; OpenCode'a haz&#305;r</div>
+              <textarea
+                id="review-prompt-output"
+                class="review-prompt-output"
+                readonly
+                rows="14"
+                spellcheck="false"
+              ></textarea>
+              <button id="review-done-btn" class="review-btn review-cancel" type="button">TAMAM</button>
+            </div>
+          </div>
+        </aside>
       </div>
     </section>
 

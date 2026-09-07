@@ -54,3 +54,30 @@ def get_workspace_status():
     if folder and not folder_exists:
         config_manager.set_project_folder("")
     return {"folder": folder if folder_exists else "", "configured": folder_exists}
+
+
+def review_approve():
+    """Create an approved Git checkpoint for the current project folder."""
+    from backend.review_service import create_checkpoint
+
+    folder = config_manager.get_project_folder()
+    if not folder or not os.path.isdir(folder):
+        return {"success": False, "error": "Project Folder seçilmemiş."}
+    return create_checkpoint(folder)
+
+
+def review_reject_feedback(feedback):
+    """Turn a rejected-review feedback into an OpenCode fix prompt via Gemini."""
+    from backend.review_service import generate_fix_prompt
+
+    feedback = (feedback or "").strip()
+    if not feedback:
+        return {"success": False, "error": "Feedback boş olamaz."}
+    return generate_fix_prompt(feedback)
+
+
+def get_review_status():
+    approved = config_manager.get_approved_commit()
+    return {
+        "approved": approved if approved.get("hash") else None,
+    }

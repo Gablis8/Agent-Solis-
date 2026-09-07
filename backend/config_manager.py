@@ -96,6 +96,23 @@ def mark_ready():
     return save_config(config)
 
 
+def save_approved_commit(data):
+    config = load_config()
+    config["approved_commit"] = data
+    return save_config(config)
+
+
+def get_approved_commit():
+    config = load_config()
+    return config.get("approved_commit") or {}
+
+
+def clear_approved_commit():
+    config = load_config()
+    config.pop("approved_commit", None)
+    return save_config(config)
+
+
 def reset_config():
     if os.path.exists(CONFIG_FILE):
         try:
