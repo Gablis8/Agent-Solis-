@@ -18,10 +18,10 @@ def save_api_key(api_key):
 
     result = test_connection(api_key)
     if not result["success"]:
+        reason = result.get("error", "unknown error")
         return {
             "success": False,
-            "error": "Could not connect to Gemini API. "
-            "Try checking your API key and internet connection.",
+            "error": f"Could not connect to Gemini API. {reason}",
         }
 
     if not config_manager.save_api_key(api_key):

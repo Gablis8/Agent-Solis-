@@ -11,6 +11,8 @@
   var setupState = "FIRST_RUN";
   var currentFolder = "";
   var terminals = {};
+  var fitAddons = {};
+  var FA = (window.FitAddon && window.FitAddon.FitAddon) || window.FitAddon || null;
 
   var apiKeyInput = document.getElementById("api-key-input");
   var saveBtn = document.getElementById("save-continue-btn");
@@ -19,6 +21,10 @@
   var folderStatus = document.getElementById("folder-status");
   var folderPath = document.getElementById("folder-path");
   var enterAppBtn = document.getElementById("enter-app-btn");
+
+  var chatInput = document.getElementById("chat-input");
+  var chatSendBtn = document.getElementById("chat-send");
+  var chatMessages = document.getElementById("chat-messages");
 
   var FOLDER_STATE = {
     pending: "Not configured yet",
@@ -147,6 +153,50 @@
 
   // ---------- Terminals / xterm ----------
 
+  function fitTerminal(id) {
+    var term = terminals[id];
+    if (!term) {
+      return;
+    }
+    if (FA) {
+      try {
+        fitAddons[id].fit();
+      } catch (e) {
+        /* keep last size */
+      }
+    } else {
+      var dims = proposeDimensions(id);
+      if (dims) {
+        term.resize(dims.cols, dims.rows);
+      }
+    }
+    try {
+      bridge.resizeTerminal(id, term.cols, term.rows);
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function proposeDimensions(id) {
+    var host = document.getElementById("term" + id);
+    var term = terminals[id];
+    if (!host || !term) {
+      return null;
+    }
+    if (FA) {
+      try {
+        return fitAddons[id].proposeDimensions();
+      } catch (e) {
+        return null;
+      }
+    }
+    var metrics = charMetrics();
+    return {
+      cols: Math.max(2, Math.floor(host.clientWidth / metrics.width)),
+      rows: Math.max(2, Math.floor(host.clientHeight / metrics.height)),
+    };
+  }
+
   function charMetrics() {
     var probe = document.createElement("div");
     probe.style.cssText =
@@ -158,23 +208,6 @@
     var height = parseFloat(getComputedStyle(probe).lineHeight) || 16;
     document.body.removeChild(probe);
     return { width: width, height: height };
-  }
-
-  function fitTerminal(id) {
-    var host = document.getElementById("term" + id);
-    var term = terminals[id];
-    if (!host || !term) {
-      return;
-    }
-    var metrics = charMetrics();
-    var cols = Math.max(2, Math.floor(host.clientWidth / metrics.width));
-    var rows = Math.max(2, Math.floor(host.clientHeight / metrics.height));
-    term.resize(cols, rows);
-    try {
-      bridge.resizeTerminal(id, cols, rows);
-    } catch (e) {
-      /* ignore */
-    }
   }
 
   function makeTerminal(id) {
@@ -190,6 +223,11 @@
       },
       scrollback: 5000,
     });
+    if (FA) {
+      var addon = new FA();
+      term.loadAddon(addon);
+      fitAddons[id] = addon;
+    }
     var host = document.getElementById("term" + id);
     term.open(host);
     term.onData(function (data) {
@@ -201,7 +239,9 @@
     });
     if (window.ResizeObserver) {
       var observer = new ResizeObserver(function () {
-        fitTerminal(id);
+        requestAnimationFrame(function () {
+          fitTerminal(id);
+        });
       });
       observer.observe(host);
     }
@@ -211,6 +251,7 @@
   }
 
   function initTerminalsIfNeeded() {
+    setLoadingChat(false);
     if (terminals[1] && terminals[2]) {
       requestAnimationFrame(function () {
         fitTerminal(1);
@@ -229,6 +270,56 @@
       var rows = Math.max(t1.rows, t2.rows);
       bridge.startTerminals(cols, rows);
     });
+  }
+
+  // ---------- Chat ----------
+
+  function appendMessage(role, text, isError) {
+    var el = document.createElement("div");
+    el.className = "msg " + (role === "user" ? "msg-user" : "msg-ai") + (isError ? " msg-error" : "");
+    var label = document.createElement("div");
+    label.className = "msg-role";
+    label.textContent = role === "user" ? "You" : "AgentSpace";
+    var body = document.createElement("div");
+    body.className = "msg-text";
+    body.textContent = text;
+    el.appendChild(label);
+    el.appendChild(body);
+    chatMessages.appendChild(el);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+    return el;
+  }
+
+  function setLoadingChat(isLoading) {
+    chatSendBtn.disabled = isLoading;
+    chatInput.disabled = isLoading;
+  }
+
+  function sendChat() {
+    var text = chatInput.value.trim();
+    if (!text || chatSendBtn.disabled) {
+      return;
+    }
+    chatInput.value = "";
+    appendMessage("user", text);
+    setLoadingChat(true);
+    try {
+      bridge.chatSend(text);
+    } catch (e) {
+      setLoadingChat(false);
+      appendMessage("ai", "Gemini API request failed.", true);
+    }
+    chatInput.focus();
+  }
+
+  function onChatResult(success, result) {
+    setLoadingChat(false);
+    if (success) {
+      appendMessage("ai", result);
+    } else {
+      appendMessage("ai", result || "Gemini API request failed.", true);
+    }
+    chatInput.focus();
   }
 
   // ---------- Routing ----------
@@ -253,6 +344,12 @@
   });
   selectFolderBtn.addEventListener("click", selectFolder);
   enterAppBtn.addEventListener("click", continueToApp);
+  chatSendBtn.addEventListener("click", sendChat);
+  chatInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      sendChat();
+    }
+  });
 
   function onTerminalData(termId, text) {
     var term = terminals[termId];
@@ -261,11 +358,22 @@
     }
   }
 
+  function onViewportResized() {
+    Object.keys(terminals).forEach(function (id) {
+      requestAnimationFrame(function () {
+        fitTerminal(parseInt(id, 10));
+      });
+    });
+  }
+
   new QWebChannel(qt.webChannelTransport, function (channel) {
     bridge = channel.objects.bridge;
     window.agentBridge = bridge;
+    window.agentTerms = terminals;
     bridge.apiKeyResult.connect(onApiKeyResult);
     bridge.terminalData.connect(onTerminalData);
+    bridge.chatResult.connect(onChatResult);
+    bridge.viewportResized.connect(onViewportResized);
 
     bridge.getState(function (stateJson) {
       try {

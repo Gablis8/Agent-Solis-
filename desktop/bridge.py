@@ -15,6 +15,7 @@ from PySide6.QtCore import (
 from PySide6.QtWidgets import QFileDialog
 
 from backend import config_manager, service
+from backend.chat_service import ChatSession
 from backend.terminal_manager import TerminalManager
 
 logger = logging.getLogger(__name__)
@@ -49,11 +50,14 @@ class _Task(QRunnable):
 class Bridge(QObject):
     apiKeyResult = Signal(bool, str)
     terminalData = Signal(int, str)
+    chatResult = Signal(bool, str)
+    viewportResized = Signal(int, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pool = QThreadPool(self)
         self.terminals = TerminalManager(on_data=self._on_terminal_data)
+        self.chat_session = ChatSession()
 
     @Slot(result=str)
     def getState(self):
@@ -101,6 +105,17 @@ class Bridge(QObject):
     @Slot(int, int, int)
     def resizeTerminal(self, term_id, cols, rows):
         self.terminals.resize(term_id, cols, rows)
+
+    @Slot(str)
+    def chatSend(self, text):
+        self._pool.start(_Task(self.chat_session.send_message, (text,), self, "deliverChatResult"))
+
+    @Slot(str)
+    def deliverChatResult(self, payload):
+        data = json.loads(payload)
+        success = bool(data.get("success"))
+        result = data.get("text") if success else data.get("error", "Gemini API request failed.")
+        self.chatResult.emit(success, result)
 
     def _on_terminal_data(self, term_id, text):
         QMetaObject.invokeMethod(

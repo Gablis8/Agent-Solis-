@@ -16,7 +16,7 @@ class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(APP_TITLE)
-        self.resize(1000, 700)
+        self.resize(1300, 910)
         self.setMinimumSize(760, 560)
         self.setStyleSheet("background-color: #0a0a0a;")
 
@@ -33,6 +33,15 @@ class MainWindow(QMainWindow):
         self.view.load(QUrl.fromLocalFile(index_path))
 
         self.setCentralWidget(self.view)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        try:
+            self.bridge.viewportResized.emit(
+                event.size().width(), event.size().height()
+            )
+        except Exception as e:
+            logger.debug("Failed to notify viewport resize: %s", type(e).__name__)
 
     def closeEvent(self, event):
         self.bridge.stopTerminals()
