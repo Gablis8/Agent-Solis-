@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 
 from google import genai
 
@@ -13,6 +14,12 @@ _KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
 
 _ROLE_MODEL = "model"
 _ROLE_USER = "user"
+
+# Gemini returns these codes during transient overload/rate conditions;
+# a short retry with backoff usually succeeds without bothering the user.
+_RETRYABLE_CODES = {429, 500, 502, 503}
+_MAX_ATTEMPTS = 3
+_RETRY_DELAYS = (1.0, 2.0)
 
 
 def _redact(text):
@@ -41,6 +48,31 @@ def _friendly_error(exc):
     return "Gemini API request failed. Check your internet connection and try again."
 
 
+def _is_retryable(exc):
+    code = getattr(exc, "code", None)
+    return code in _RETRYABLE_CODES
+
+
+def _generate_with_retry(client, model, contents):
+    """Call generate_content, retrying transient 429/5xx errors with backoff.
+
+    Raises the last exception if all attempts fail.
+    """
+    last_error = None
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        if last_error is not None:
+            delay = _RETRY_DELAYS[attempt - 2]
+            logger.info("Gemini transient error (%s), retrying in %.1fs", _redact(last_error), delay)
+            time.sleep(delay)
+        try:
+            return client.models.generate_content(model=model, contents=contents)
+        except Exception as exc:
+            last_error = exc
+            if not _is_retryable(exc):
+                break
+    raise last_error
+
+
 def _build_contents(messages):
     """Convert [(role, content)] into the google-genai contents format.
 
@@ -66,10 +98,7 @@ def test_connection(api_key, model=None):
 
     try:
         client = genai.Client(api_key=api_key.strip())
-        response = client.models.generate_content(
-            model=effective_model,
-            contents=TEST_PROMPT,
-        )
+        response = _generate_with_retry(client, effective_model, TEST_PROMPT)
         if response is None or not response.text:
             return {"success": False, "error": "Empty response from Gemini API"}
         return {"success": True, "model": effective_model}
@@ -99,10 +128,7 @@ def generate_chat_response(messages, model=None):
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model=effective_model,
-            contents=_build_contents(messages),
-        )
+        response = _generate_with_retry(client, effective_model, _build_contents(messages))
         if response is None or not response.text:
             return {"success": False, "error": "Gemini returned an empty response."}
         return {"success": True, "text": response.text}
