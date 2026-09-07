@@ -15,11 +15,12 @@ _KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
 _ROLE_MODEL = "model"
 _ROLE_USER = "user"
 
-# Gemini returns these codes during transient overload/rate conditions;
-# a short retry with backoff usually succeeds without bothering the user.
-_RETRYABLE_CODES = {429, 500, 502, 503}
-_MAX_ATTEMPTS = 3
-_RETRY_DELAYS = (1.0, 2.0)
+# 429 (rate limit / quota) is NOT retried: a quota is a hard API-side limit,
+# retrying it only burns more of the minute/token budget. Only transient
+# server-side capacity errors (5xx) get one bounded retry.
+_RETRYABLE_CODES = {500, 502, 503}
+_MAX_ATTEMPTS = 2
+_RETRY_DELAYS = (1.5,)
 
 
 def _redact(text):
@@ -42,7 +43,7 @@ def _friendly_error(exc):
     if code == 404:
         return "Gemini model not found. Check the configured model name."
     if code == 429:
-        return "Gemini rate limit exceeded. Please try again later."
+        return "Gemini rate limit exceeded. Wait about a minute, then try again."
     if code in (500, 502, 503):
         return "Gemini service is temporarily unavailable. Please try again later."
     return "Gemini API request failed. Check your internet connection and try again."
@@ -53,24 +54,41 @@ def _is_retryable(exc):
     return code in _RETRYABLE_CODES
 
 
-def _generate_with_retry(client, model, contents):
-    """Call generate_content, retrying transient 429/5xx errors with backoff.
+def _statuses(attempts):
+    """Safe status signature of every HTTP request made for one call."""
+    return [attempt.get("status") for attempt in attempts]
 
-    Raises the last exception if all attempts fail.
+
+def _generate_with_retry(client, model, contents):
+    """Call generate_content, retrying only transient 5xx errors once.
+
+    Every SDK call below maps to exactly one HTTP request (the SDK is
+    configured with no automatic retry). The returned dict carries an
+    attempt log so the number of requests per user message is observable
+    without ever logging the API key.
     """
     last_error = None
+    attempts = []
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         if last_error is not None:
             delay = _RETRY_DELAYS[attempt - 2]
-            logger.info("Gemini transient error (%s), retrying in %.1fs", _redact(last_error), delay)
+            logger.info("Gemini 5xx error (%s), retrying in %.1fs", _redact(last_error), delay)
             time.sleep(delay)
         try:
-            return client.models.generate_content(model=model, contents=contents)
+            response = client.models.generate_content(model=model, contents=contents)
+            attempts.append({"status": 200, "type": "ok"})
+            return {"ok": True, "response": response, "attempts": attempts}
         except Exception as exc:
             last_error = exc
+            attempts.append(
+                {
+                    "status": getattr(exc, "code", None),
+                    "type": type(exc).__name__,
+                }
+            )
             if not _is_retryable(exc):
                 break
-    raise last_error
+    return {"ok": False, "error": last_error, "attempts": attempts}
 
 
 def _build_contents(messages):
@@ -98,10 +116,23 @@ def test_connection(api_key, model=None):
 
     try:
         client = genai.Client(api_key=api_key.strip())
-        response = _generate_with_retry(client, effective_model, TEST_PROMPT)
+        call = _generate_with_retry(client, effective_model, TEST_PROMPT)
+        logger.info(
+            "Gemini connection test: %d request(s), statuses=%s",
+            len(call["attempts"]),
+            _statuses(call["attempts"]),
+        )
+        if not call["ok"]:
+            raise call["error"]
+        response = call["response"]
         if response is None or not response.text:
             return {"success": False, "error": "Empty response from Gemini API"}
-        return {"success": True, "model": effective_model}
+        return {
+            "success": True,
+            "model": effective_model,
+            "requests": len(call["attempts"]),
+            "statuses": _statuses(call["attempts"]),
+        }
     except Exception as e:
         logger.warning(
             "Gemini connection test failed (%s): %s",
@@ -114,7 +145,8 @@ def test_connection(api_key, model=None):
 def generate_chat_response(messages, model=None):
     """Send a conversation (list of {"role", "content"}) to Gemini.
 
-    Returns {"success": True, "text": ...} or a safe error dict.
+    Returns {"success": True, "text": ..., "requests": N, "statuses": [...]}
+    or a safe error dict (with requests/statuses on failure too).
     The API key is never included in returned data or logged.
     """
     if not messages:
@@ -126,16 +158,40 @@ def generate_chat_response(messages, model=None):
 
     effective_model = model or config_manager.get_model()
 
+    call = None
     try:
         client = genai.Client(api_key=api_key)
-        response = _generate_with_retry(client, effective_model, _build_contents(messages))
+        contents = _build_contents(messages)
+        call = _generate_with_retry(client, effective_model, contents)
+        logger.info(
+            "Gemini chat request for %d message(s) took %d request(s): %s",
+            len(contents),
+            len(call["attempts"]),
+            _statuses(call["attempts"]),
+        )
+        base = {
+            "requests": len(call["attempts"]),
+            "statuses": _statuses(call["attempts"]),
+        }
+        if not call["ok"]:
+            raise call["error"]
+        response = call["response"]
         if response is None or not response.text:
-            return {"success": False, "error": "Gemini returned an empty response."}
-        return {"success": True, "text": response.text}
+            return {**base, "success": False, "error": "Gemini returned an empty response."}
+        return {**base, "success": True, "text": response.text}
     except Exception as e:
         logger.warning(
             "Gemini chat request failed (%s): %s",
             type(e).__name__,
             _redact(e),
         )
+        if call is not None:
+            return {
+                **{
+                    "requests": len(call["attempts"]),
+                    "statuses": _statuses(call["attempts"]),
+                },
+                "success": False,
+                "error": _friendly_error(e),
+            }
         return {"success": False, "error": _friendly_error(e)}
