@@ -1,0 +1,41 @@
+import logging
+
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QMainWindow
+
+from desktop.bridge import Bridge
+from paths import frontend_file
+
+logger = logging.getLogger(__name__)
+APP_TITLE = "AgentSpace"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(APP_TITLE)
+        self.resize(1000, 700)
+        self.setMinimumSize(760, 560)
+        self.setStyleSheet("background-color: #0a0a0a;")
+
+        self.bridge = Bridge(self)
+        self.channel = QWebChannel()
+        self.channel.registerObject("bridge", self.bridge)
+
+        self.view = QWebEngineView(self)
+        self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.view.page().setWebChannel(self.channel)
+
+        index_path = frontend_file("index.html")
+        logger.info("Loading UI from %s", index_path)
+        self.view.load(QUrl.fromLocalFile(index_path))
+
+        self.setCentralWidget(self.view)
+
+    def closeEvent(self, event):
+        self.bridge.stopTerminals()
+        self.view.stop()
+        QTimer.singleShot(0, lambda: self.view.setHtml("<html><body></body></html>"))
+        event.accept()

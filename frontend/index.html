@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgentSpace</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0a'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='18' fill='%232f81f7' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="vendor/xterm.css">
+</head>
+<body>
+  <main class="app">
+
+    <!-- Setup: Gemini API Key -->
+    <section id="screen-setup" class="screen">
+      <div class="setup-card">
+        <div class="brand">
+          <h1 class="brand-title">AgentSpace</h1>
+          <p class="brand-subtitle">Your autonomous coding workspace.</p>
+        </div>
+
+        <div class="form-group">
+          <label class="field-label" for="api-key-input">Gemini API Key</label>
+          <input
+            id="api-key-input"
+            class="field-input"
+            type="password"
+            placeholder="Enter your Gemini API key"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <p id="setup-msg" class="form-error" hidden></p>
+          <button id="save-continue-btn" class="btn btn-primary" type="button">Save &amp; Continue</button>
+          <p class="form-note">Your API key is stored locally on this computer.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Setup: Workspace / Project Folder -->
+    <section id="screen-workspace" class="screen" hidden>
+      <div class="setup-card">
+        <div class="brand">
+          <p class="brand-subtitle" id="workspace-heading">
+            Configuration complete.
+          </p>
+        </div>
+
+        <div class="form-group">
+          <div class="field-row">
+            <span class="field-label">Project Folder</span>
+            <span id="folder-status" class="status-chip status-pending">Not configured yet</span>
+          </div>
+          <p id="folder-path" class="field-hint">No folder selected.</p>
+          <button id="select-folder-btn" class="btn btn-secondary" type="button">Select Project Folder</button>
+        </div>
+
+        <div class="form-group">
+          <button id="enter-app-btn" class="btn btn-primary" type="button" disabled>Continue</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main application -->
+    <section id="screen-main" class="screen" hidden>
+      <div class="main-frame">
+        <div class="term-col">
+          <div class="term-header">opencode</div>
+          <div id="term1" class="term-host"></div>
+        </div>
+        <div class="divider"></div>
+        <div class="term-col">
+          <div class="term-header">git</div>
+          <div id="term2" class="term-host"></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script src="vendor/xterm.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
