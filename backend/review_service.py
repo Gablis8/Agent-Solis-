@@ -10,11 +10,56 @@ from backend.gemini_client import generate_chat_response
 
 logger = logging.getLogger(__name__)
 
-APPROVED_COMMIT_MESSAGE = "Değişiklik öncesi yedek"
+APPROVED_COMMIT_MESSAGE = "AgentSpace: baseline checkpoint"
+ACCEPT_COMMIT_MESSAGE = "AgentSpace: accept reviewed changes"
 GIT_TIMEOUT = 60
 _COMMIT_MSG_MAX = 40
 
 _KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
+
+GITIGNORE_CONTENT = """\
+# AgentSpace auto-generated .gitignore
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+ENV/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Environment / secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Caches
+*.cache
+.cache/
+__pycache__/
+"""
 
 
 def _redact(text):
@@ -63,8 +108,87 @@ def check_repo(folder):
     return {"ok": True}
 
 
+def ensure_git_repo(folder):
+    """Ensure the folder is a Git repository with a baseline commit.
+
+    If already a repo, returns immediately.
+    If not, initializes Git, creates a .gitignore if needed, and makes
+    an initial baseline commit representing the pre-AgentSpace state.
+    """
+    if not folder or not os.path.isdir(folder):
+        return {"ok": False, "error": "Project Folder seçilmemiş."}
+
+    existing = check_repo(folder)
+    if existing["ok"]:
+        return {"ok": True, "initialized": False}
+
+    exe = shutil.which("git")
+    if not exe:
+        return {"ok": False, "error": "Git bulunamadı. Lütfen Git'i yükleyin."}
+
+    init = _run_git(folder, ["init"])
+    if not init["ok"]:
+        return {"ok": False, "error": "Git init başarısız: " + init["error"]}
+    if init["proc"].returncode != 0:
+        return {"ok": False, "error": "Git init başarısız: " + _tail(init["proc"].stderr)}
+    logger.info("Git initialized in %s", folder)
+
+    gitignore_path = os.path.join(folder, ".gitignore")
+    if not os.path.exists(gitignore_path):
+        try:
+            with open(gitignore_path, "w", encoding="utf-8") as f:
+                f.write(GITIGNORE_CONTENT)
+            logger.info("Created default .gitignore in %s", folder)
+        except OSError as e:
+            logger.warning("Failed to create .gitignore: %s", e)
+
+    default_branch = _detect_default_branch(folder)
+
+    add = _run_git(folder, ["add", "-A"])
+    if not add["ok"]:
+        return {"ok": False, "error": "Git add başarısız: " + add["error"]}
+    if add["proc"].returncode != 0:
+        logger.warning("git add failed: %s", _tail(add["proc"].stderr))
+
+    commit = _run_git(folder, ["commit", "--allow-empty", "-m", APPROVED_COMMIT_MESSAGE])
+    if not commit["ok"]:
+        return {"ok": False, "error": "Git commit başarısız: " + commit["error"]}
+    if commit["proc"].returncode != 0:
+        return {"ok": False, "error": "Git commit başarısız: " + _tail(commit["proc"].stderr or commit["proc"].stdout)}
+
+    head = _run_git(folder, ["rev-parse", "HEAD"])
+    commit_hash = head["proc"].stdout.strip() if head["ok"] and head["proc"].returncode == 0 else None
+
+    if commit_hash:
+        approved = {
+            "hash": commit_hash,
+            "message": APPROVED_COMMIT_MESSAGE,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "folder": folder,
+        }
+        config_manager.save_approved_commit(approved)
+        logger.info("Baseline checkpoint recorded: %s", commit_hash)
+
+    return {"ok": True, "initialized": True, "baseline": commit_hash, "branch": default_branch}
+
+
+def _detect_default_branch(folder):
+    """Detect the actual default branch name."""
+    symref = _run_git(folder, ["symbolic-ref", "refs/heads/HEAD"])
+    if symref["ok"] and symref["proc"].returncode == 0:
+        ref = symref["proc"].stdout.strip()
+        if ref.startswith("refs/heads/"):
+            return ref[len("refs/heads/"):]
+    branch = _run_git(folder, ["rev-parse", "--abbrev-ref", "HEAD"])
+    if branch["ok"] and branch["proc"].returncode == 0:
+        name = branch["proc"].stdout.strip()
+        if name and name != "HEAD":
+            return name
+    return "main"
+
+
 def get_git_state(folder):
-    """Gather safe Git context for the fix-prompt generation."""
+    """Gather real Git context for the fix-prompt generation."""
     state = {"available": False}
     repo = check_repo(folder)
     if not repo["ok"]:
@@ -89,29 +213,59 @@ def get_git_state(folder):
     if approved and approved.get("hash"):
         state["approved_commit"] = {
             "hash": approved["hash"],
-            "message": approved["message"],
+            "message": approved.get("message", ""),
         }
     return state
 
 
+def has_staged_or_unstaged_changes(folder):
+    """Check whether the working tree has any changes at all."""
+    status = _run_git(folder, ["status", "--porcelain"])
+    if not status["ok"]:
+        return False
+    return bool(status["proc"].stdout.strip())
+
+
 def create_checkpoint(folder):
-    """Run `git add .` then a checkpoint commit.
+    """Run `git add -A` then a checkpoint commit.
 
     On success the commit is stored as the approved checkpoint.
+    If there are no changes, returns success without creating an empty commit.
     No destructive git commands are ever run.
     """
-    repo = check_repo(folder)
-    if not repo["ok"]:
-        return {"success": False, "error": repo["error"]}
+    ensure = ensure_git_repo(folder)
+    if not ensure["ok"]:
+        return {"success": False, "error": ensure["error"]}
 
-    add = _run_git(folder, ["add", "."])
+    add = _run_git(folder, ["add", "-A"])
     if not add["ok"]:
         return {"success": False, "error": add["error"]}
     if add["proc"].returncode != 0:
         logger.warning("git add failed: %s", _tail(add["proc"].stderr))
         return {"success": False, "error": "Git add başarısız: " + _tail(add["proc"].stderr)}
 
-    commit = _run_git(folder, ["commit", "-m", APPROVED_COMMIT_MESSAGE])
+    if not has_staged_or_unstaged_changes(folder):
+        logger.info("No changes to commit — skipping empty commit")
+        head = _run_git(folder, ["rev-parse", "HEAD"])
+        commit_hash = head["proc"].stdout.strip() if head["ok"] and head["proc"].returncode == 0 else None
+        if commit_hash:
+            approved = {
+                "hash": commit_hash,
+                "message": "(no changes — clean state)",
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "folder": folder,
+            }
+            config_manager.save_approved_commit(approved)
+        return {
+            "success": True,
+            "hash": commit_hash,
+            "message": "(no changes — clean state)",
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "folder": folder,
+            "no_changes": True,
+        }
+
+    commit = _run_git(folder, ["commit", "-m", ACCEPT_COMMIT_MESSAGE])
     if not commit["ok"]:
         return {"success": False, "error": commit["error"]}
     if commit["proc"].returncode != 0:
@@ -131,13 +285,53 @@ def create_checkpoint(folder):
 
     approved = {
         "hash": commit_hash,
-        "message": APPROVED_COMMIT_MESSAGE,
+        "message": ACCEPT_COMMIT_MESSAGE,
         "timestamp": timestamp,
         "folder": folder,
     }
     config_manager.save_approved_commit(approved)
     logger.info("Approved checkpoint recorded: %s", commit_hash)
     return {"success": True, **approved}
+
+
+def rollback_to_checkpoint(folder):
+    """Rollback the project folder to the last approved checkpoint.
+
+    Restores the working tree to the exact state of the approved commit.
+    Only affects the specified project folder — never touches other repos.
+    """
+    if not folder or not os.path.isdir(folder):
+        return {"success": False, "error": "Project Folder seçilmemiş."}
+
+    repo = check_repo(folder)
+    if not repo["ok"]:
+        return {"success": False, "error": "Proje bir Git repository değil."}
+
+    approved = config_manager.get_approved_commit()
+    checkpoint_hash = approved.get("hash") if approved else None
+    if not checkpoint_hash:
+        return {"success": False, "error": "Geri alınacak checkpoint bulunamadı."}
+
+    verify = _run_git(folder, ["cat-file", "-t", checkpoint_hash])
+    if not verify["ok"] or verify["proc"].returncode != 0:
+        return {"success": False, "error": f"Checkpoint hash doğrulanamadı: {checkpoint_hash[:8]}..."}
+
+    restore = _run_git(folder, ["checkout", checkpoint_hash, "--", "."])
+    if not restore["ok"]:
+        return {"success": False, "error": "Geri alma başarısız: " + restore["error"]}
+    if restore["proc"].returncode != 0:
+        logger.warning("git checkout failed: %s", _tail(restore["proc"].stderr))
+
+    clean = _run_git(folder, ["clean", "-fd"])
+    if not clean["ok"]:
+        logger.warning("git clean failed (non-fatal): %s", clean.get("error", ""))
+
+    logger.info("Rolled back %s to checkpoint %s", folder, checkpoint_hash[:8])
+    return {
+        "success": True,
+        "restored_to": checkpoint_hash,
+        "message": f"Proje {checkpoint_hash[:8]} checkpoint'ine geri alındı.",
+    }
 
 
 def build_fix_prompt_request(feedback):
@@ -152,6 +346,7 @@ def build_fix_prompt_request(feedback):
 
     git_lines = []
     if git_state.get("available"):
+        git_lines.append("- Git repository: mevcut")
         if git_state.get("branch"):
             git_lines.append(f"- Branch: {git_state['branch']}")
         if git_state.get("head"):
@@ -162,9 +357,9 @@ def build_fix_prompt_request(feedback):
             git_lines.append("- Working tree: clean")
         if git_state.get("approved_commit"):
             cd = git_state["approved_commit"]
-            git_lines.append(f"- Last approved checkpoint: {cd['hash']}")
+            git_lines.append(f"- Checkpoint: {cd['hash']}")
     else:
-        git_lines.append("- Git durumu: kullanılamıyor (seçili klasör bir Git repository değil)")
+        git_lines.append("- Git repository: değil (başlatılıyor)")
 
     git_block = "\n".join(git_lines) if git_lines else "(git bilgisi yok)"
 

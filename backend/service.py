@@ -1,7 +1,10 @@
+import logging
 import os
 
 from backend import config_manager
 from backend.gemini_client import test_connection
+
+logger = logging.getLogger(__name__)
 
 
 def get_state():
@@ -92,12 +95,22 @@ def review_approve():
 
 
 def review_reject_feedback(feedback):
-    """Turn a rejected-review feedback into an OpenCode fix prompt via Gemini."""
-    from backend.review_service import generate_fix_prompt
+    """Rollback to checkpoint, then turn rejected feedback into an OpenCode fix prompt."""
+    from backend.review_service import generate_fix_prompt, rollback_to_checkpoint
 
     feedback = (feedback or "").strip()
     if not feedback:
         return {"success": False, "error": "Feedback boş olamaz."}
+
+    folder = config_manager.get_project_folder()
+    if not folder or not os.path.isdir(folder):
+        return {"success": False, "error": "Project Folder seçilmemiş."}
+
+    rollback_result = rollback_to_checkpoint(folder)
+    if not rollback_result["success"]:
+        logger.warning("Rollback failed before fix prompt: %s", rollback_result.get("error"))
+        return {"success": False, "error": "Geri alma başarısız: " + rollback_result.get("error", "Bilinmeyen hata")}
+
     return generate_fix_prompt(feedback)
 
 
