@@ -72,8 +72,24 @@
     <section id="screen-main" class="screen" hidden>
       <div class="main-frame">
         <div class="term-col">
-          <div class="term-header">opencode</div>
+          <div class="term-header">
+            <span class="term-header-title">opencode</span>
+            <button id="term-paste-btn" class="term-paste-quick" type="button" title="Panodaki metni terminale yapistir">Yapistir</button>
+          </div>
           <div id="term1" class="term-host"></div>
+          <div id="term-paste-row" class="term-paste-row" hidden>
+            <textarea
+              id="term-paste-input"
+              class="term-paste-input"
+              rows="3"
+              placeholder="Yapistiracagin metni buraya yapistir (Ctrl+V) ve GONDER'e bas..."
+              spellcheck="false"
+            ></textarea>
+            <div class="term-paste-actions">
+              <button id="term-paste-send" class="term-paste-btn term-paste-send" type="button">G&#214;NDER</button>
+              <button id="term-paste-cancel" class="term-paste-btn term-paste-cancel" type="button">&#304;PTAL</button>
+            </div>
+          </div>
         </div>
         <div class="divider"></div>
         <aside class="chat-panel">

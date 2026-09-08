@@ -2,6 +2,7 @@ import logging
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QMainWindow
 
@@ -26,6 +27,15 @@ class MainWindow(QMainWindow):
 
         self.view = QWebEngineView(self)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+
+        settings = self.view.settings()
+        settings.setAttribute(
+            QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True
+        )
+        settings.setAttribute(
+            QWebEngineSettings.WebAttribute.JavascriptCanPaste, True
+        )
+
         self.view.page().setWebChannel(self.channel)
 
         index_path = frontend_file("index.html")

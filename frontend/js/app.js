@@ -27,6 +27,15 @@
   var chatSendBtn = document.getElementById("chat-send");
   var chatMessages = document.getElementById("chat-messages");
 
+  var termPasteBtn = document.getElementById("term-paste-btn");
+  var termPasteRow = document.getElementById("term-paste-row");
+  var termPasteInput = document.getElementById("term-paste-input");
+  var termPasteSend = document.getElementById("term-paste-send");
+  var termPasteCancel = document.getElementById("term-paste-cancel");
+
+  var bracketedPaste = {};
+  var lastPaste = {};
+
   var FOLDER_STATE = {
     pending: "Not configured yet",
     ready: "Configured",
@@ -171,8 +180,91 @@
       return;
     }
     showScreen("main");
+    hidePasteRow();
     resetReviewPanel();
     initTerminalsIfNeeded();
+  }
+
+  // ---------- Terminal paste support ----------
+
+  function normalizePasteText(text) {
+    return String(text || "")
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .replace(/\n/g, "\r");
+  }
+
+  function readClipboardText() {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      return navigator.clipboard
+        .readText()
+        .then(function (t) {
+          return t || "";
+        })
+        .catch(function () {
+          return Promise.reject(new Error("clipboard-unavailable"));
+        });
+    }
+    return Promise.reject(new Error("clipboard-unavailable"));
+  }
+
+  function deliverPaste(id, text) {
+    text = normalizePasteText(text);
+    if (!text) {
+      return;
+    }
+    var now = Date.now();
+    var prev = lastPaste[id];
+    if (prev && now - prev.time < 400 && prev.text === text) {
+      return;
+    }
+    lastPaste[id] = { time: now, text: text };
+    if (bracketedPaste[id]) {
+      text = "\x1b[200~" + text + "\x1b[201~";
+    }
+    try {
+      bridge.writeTerminal(id, text);
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function hidePasteRow() {
+    if (termPasteRow) {
+      termPasteRow.hidden = true;
+    }
+  }
+
+  function showPasteRow() {
+    if (!termPasteRow) {
+      return;
+    }
+    termPasteRow.hidden = false;
+    if (termPasteInput) {
+      termPasteInput.value = "";
+    }
+    try {
+      if (termPasteInput) {
+        termPasteInput.focus();
+        document.execCommand("paste");
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function pasteFromClipboard(id) {
+    readClipboardText()
+      .then(function (t) {
+        if (t) {
+          deliverPaste(id, t);
+        } else {
+          showPasteRow();
+        }
+      })
+      .catch(function () {
+        showPasteRow();
+      });
   }
 
   // ---------- Terminals / xterm ----------
@@ -261,6 +353,42 @@
         /* ignore */
       }
     });
+    term.attachCustomKeyEventHandler(function (ev) {
+      if (ev.type !== "keydown") {
+        return true;
+      }
+      var key = ev.key ? ev.key.toLowerCase() : "";
+      var isPasteShortcut =
+        ((ev.ctrlKey || ev.metaKey) && key === "v") ||
+        (ev.shiftKey && key === "insert");
+      if (isPasteShortcut) {
+        ev.preventDefault();
+        pasteFromClipboard(id);
+        return false;
+      }
+      return true;
+    });
+    host.addEventListener(
+      "paste",
+      function (ev) {
+        var text = "";
+        if (ev.clipboardData && ev.clipboardData.getData) {
+          try {
+            text = ev.clipboardData.getData("text/plain") || "";
+          } catch (e) {
+            text = "";
+          }
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (text) {
+          deliverPaste(id, text);
+        } else {
+          pasteFromClipboard(id);
+        }
+      },
+      true
+    );
     if (window.ResizeObserver) {
       var observer = new ResizeObserver(function () {
         requestAnimationFrame(function () {
@@ -501,6 +629,7 @@
   function routeByState(state) {
     if (state === "READY") {
       showScreen("main");
+      hidePasteRow();
       resetReviewPanel();
       initTerminalsIfNeeded();
     } else if (state === "GEMINI_CONFIGURED") {
@@ -520,6 +649,43 @@
   });
   selectFolderBtn.addEventListener("click", selectFolder);
   enterAppBtn.addEventListener("click", continueToApp);
+  if (termPasteBtn) {
+    termPasteBtn.addEventListener("click", function () {
+      pasteFromClipboard(1);
+    });
+  }
+  if (termPasteSend) {
+    termPasteSend.addEventListener("click", function () {
+      deliverPaste(1, termPasteInput && termPasteInput.value);
+      hidePasteRow();
+      var term = terminals[1];
+      if (term && term.focus) {
+        term.focus();
+      }
+    });
+  }
+  if (termPasteCancel) {
+    termPasteCancel.addEventListener("click", function () {
+      hidePasteRow();
+      var term = terminals[1];
+      if (term && term.focus) {
+        term.focus();
+      }
+    });
+  }
+  if (termPasteInput) {
+    termPasteInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        deliverPaste(1, termPasteInput.value);
+        hidePasteRow();
+        var term = terminals[1];
+        if (term && term.focus) {
+          term.focus();
+        }
+      }
+    });
+  }
   chatSendBtn.addEventListener("click", sendChat);
   chatInput.addEventListener("keydown", function (e) {
     if (e.key === "Enter") {
@@ -531,6 +697,13 @@
     var term = terminals[termId];
     if (term) {
       term.write(text);
+    }
+    var data = text || "";
+    if (data.indexOf("\x1b[?2004h") !== -1) {
+      bracketedPaste[termId] = true;
+    }
+    if (data.indexOf("\x1b[?2004l") !== -1) {
+      bracketedPaste[termId] = false;
     }
   }
 
