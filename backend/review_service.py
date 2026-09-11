@@ -335,9 +335,9 @@ def rollback_to_checkpoint(folder):
 
 
 def build_fix_prompt_request(feedback):
-    """Build the structured prompt request sent to Gemini.
+    """Build the structured prompt request sent to the AI backend.
 
-    Gemini is asked to act as a coding-agent prompt architect and to
+    The AI backend is asked to act as a coding-agent prompt architect and to
     produce a technical fix prompt for the OpenCode agent, never a
     conversational reply.
     """
@@ -398,7 +398,7 @@ CONSTRAINTS
 - Never expose the API key to the frontend or to logs.
 - CMD 1 must keep its real embedded Windows terminal behavior.
 - There is no CMD 2 anymore; the right panel is the Review panel.
-- Do not break the existing Gemini backend/config system.
+- Do not break the existing AI backend/config system.
 - No unnecessary refactoring.
 - Do not add new features beyond the requested fix.
 
@@ -414,7 +414,7 @@ If the user feedback is vague, never answer with "please clarify". Infer the mos
 
 PROJECT CONTEXT:
 - App: AgentSpace desktop (PySide6 + Qt WebEngine + Python backend)
-- Model used by Gemini backend: {model}
+- Model used by the AI backend: {model}
 - Project Folder: {folder}
 
 GIT STATE:
@@ -435,7 +435,7 @@ Now produce ONLY the fix prompt (from ROLE through ACCEPTANCE CRITERIA), in the 
 
 
 def generate_fix_prompt(feedback):
-    """Send the user's feedback to Gemini as a fix-prompt-generation task.
+    """Send the user's feedback to the AI backend as a fix-prompt-generation task.
 
     The result is a technical fix prompt for the OpenCode agent, never a
     chat reply. Returns {"success": True, "prompt": ...} or a safe error.
@@ -451,5 +451,5 @@ def generate_fix_prompt(feedback):
 
     prompt = (result.get("text") or "").strip()
     if not prompt:
-        return {"success": False, "error": "Gemini boş bir FIX PROMPT döndürdü."}
+        return {"success": False, "error": "AI boş bir FIX PROMPT döndürdü."}
     return {"success": True, "prompt": prompt}

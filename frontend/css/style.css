@@ -423,7 +423,7 @@ body {
 }
 
 .chat-messages:empty::after {
-  content: "Ask AgentSpace anything. Replies from Gemini appear here.";
+  content: "Ask AgentSpace anything. Replies appear here.";
   color: var(--text-muted);
   font-size: 12px;
 }

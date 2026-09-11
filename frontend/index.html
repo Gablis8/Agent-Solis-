@@ -11,7 +11,7 @@
 <body>
   <main class="app">
 
-    <!-- Setup: Gemini API Key -->
+    <!-- Setup: Groq API Key -->
     <section id="screen-setup" class="screen">
       <div class="setup-card">
         <div class="brand">
@@ -20,26 +20,18 @@
         </div>
 
         <div class="form-group">
-          <label class="field-label" for="api-key-input">Gemini API Key</label>
+          <label class="field-label" for="api-key-input">Groq API Key</label>
           <input
             id="api-key-input"
             class="field-input"
             type="password"
-            placeholder="Enter your Gemini API key"
+            placeholder="Enter your Groq API key"
             autocomplete="off"
             spellcheck="false"
           >
           <p id="setup-msg" class="form-error" hidden></p>
           <button id="save-continue-btn" class="btn btn-primary" type="button">Save &amp; Continue</button>
-          <p class="form-note">Your API key is stored locally on this computer.</p>
-        </div>
-
-        <div class="form-divider">- or -</div>
-
-        <div class="form-group">
-          <label class="field-label">Local Model (Ollama)</label>
-          <button id="connect-ollama-btn" class="btn btn-secondary" type="button">Connect Local Model (Ollama)</button>
-          <p class="form-note">Use "Qwen3 14B" (qwen3:14b) on your local Ollama server at http://localhost:11434.</p>
+          <p class="form-note">Your API key is stored locally on this computer. Model: openai/gpt-oss-120b via Groq.</p>
         </div>
       </div>
     </section>

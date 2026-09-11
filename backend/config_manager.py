@@ -4,14 +4,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
 GEMINI_MODEL = "gemini-3.8-flash"
 
-OLLAMA_HOST = "http://localhost:11434"
-OLLAMA_MODEL = "qwen3:14b"
-
-PROVIDER_OLLAMA = "ollama"
+PROVIDER_GROQ = "groq"
 PROVIDER_GEMINI = "gemini"
-DEFAULT_PROVIDER = PROVIDER_OLLAMA
+DEFAULT_PROVIDER = PROVIDER_GROQ
 
 APP_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "AgentSpace")
 CONFIG_FILE = os.path.join(APP_DATA_DIR, "config.json")
@@ -53,22 +53,27 @@ def save_config(data):
 
 def save_api_key(api_key):
     config = load_config()
-    config["gemini_api_key"] = api_key
-    config["gemini_model"] = GEMINI_MODEL
-    config["provider"] = PROVIDER_GEMINI
+    config["groq_api_key"] = api_key
+    config["groq_model"] = GROQ_MODEL
+    config["provider"] = PROVIDER_GROQ
     return save_config(config)
 
 
 def get_api_key():
+    config = load_config()
+    return config.get("groq_api_key", "")
+
+
+def get_gemini_api_key():
     config = load_config()
     return config.get("gemini_api_key", "")
 
 
 def get_model():
     config = load_config()
-    if config.get("provider") == PROVIDER_OLLAMA:
-        return config.get("ollama_model", OLLAMA_MODEL)
-    return GEMINI_MODEL
+    if config.get("provider") == PROVIDER_GEMINI:
+        return config.get("gemini_model", GEMINI_MODEL)
+    return config.get("groq_model", GROQ_MODEL)
 
 
 def get_provider():
@@ -76,35 +81,19 @@ def get_provider():
     return config.get("provider", DEFAULT_PROVIDER)
 
 
-def get_ollama_host():
+def get_groq_model():
     config = load_config()
-    return config.get("ollama_host", OLLAMA_HOST)
-
-
-def get_ollama_model():
-    config = load_config()
-    return config.get("ollama_model", OLLAMA_MODEL)
-
-
-def set_ollama_config(host, model):
-    config = load_config()
-    config["provider"] = PROVIDER_OLLAMA
-    config["ollama_host"] = host
-    config["ollama_model"] = model
-    config["setup_state"] = SETUP_GEMINI_CONFIGURED
-    return save_config(config)
+    return config.get("groq_model", GROQ_MODEL)
 
 
 def is_gemini_configured():
-    key = get_api_key()
+    key = get_gemini_api_key()
     return bool(key and len(key) > 10)
 
 
 def is_configured():
-    if is_gemini_configured():
-        return True
-    config = load_config()
-    return config.get("provider") == PROVIDER_OLLAMA
+    key = get_api_key()
+    return bool(key and len(key) > 10)
 
 
 def get_setup_state():

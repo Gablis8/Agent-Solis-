@@ -4,7 +4,7 @@ from backend.gemini_client import generate_chat_response
 
 
 class ChatSession:
-    """In-memory Gemini conversation. History lives on the backend only."""
+    """In-memory AI conversation. History lives on the backend only."""
 
     def __init__(self):
         self._lock = threading.Lock()

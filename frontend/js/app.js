@@ -16,7 +16,6 @@
 
   var apiKeyInput = document.getElementById("api-key-input");
   var saveBtn = document.getElementById("save-continue-btn");
-  var connectOllamaBtn = document.getElementById("connect-ollama-btn");
   var setupMsg = document.getElementById("setup-msg");
   var selectFolderBtn = document.getElementById("select-folder-btn");
   var folderStatus = document.getElementById("folder-status");
@@ -61,29 +60,7 @@
   function setLoading(isLoading) {
     saveBtn.disabled = isLoading;
     apiKeyInput.disabled = isLoading;
-    connectOllamaBtn.disabled = isLoading;
     saveBtn.textContent = isLoading ? "Connecting..." : "Save & Continue";
-  }
-
-  // ---------- Setup: Ollama (local model) ----------
-
-  function handleConnectOllama() {
-    setMessage("", "");
-    setLoading(true);
-    bridge.connectOllama();
-  }
-
-  function onOllamaResult(success, message) {
-    setLoading(false);
-    if (success) {
-      setMessage(message, "success");
-      setTimeout(function () {
-        showScreen("workspace");
-        loadWorkspaceStatus();
-      }, 350);
-    } else {
-      setMessage(message, "error");
-    }
   }
 
   // ---------- Setup: API key ----------
@@ -453,7 +430,7 @@
       bridge.chatSend(text);
     } catch (e) {
       setLoadingChat(false);
-      appendMessage("ai", "Gemini API request failed.", true);
+      appendMessage("ai", "AI request failed.", true);
     }
     chatInput.focus();
   }
@@ -463,7 +440,7 @@
     if (success) {
       appendMessage("ai", result);
     } else {
-      appendMessage("ai", result || "Gemini API request failed.", true);
+      appendMessage("ai", result || "AI request failed.", true);
     }
     chatInput.focus();
   }
@@ -587,7 +564,7 @@
     }
     setReviewBusy(true);
     showReviewState("FIX_PROMPT_GENERATING");
-    showReviewStatus("Gemini FIX PROMPT olu\u015fturuyor...", "pending");
+    showReviewStatus("AI FIX PROMPT olu\u015fturuyor...", "pending");
     bridge.reviewFeedback(text);
   }
 
@@ -641,7 +618,6 @@
   }
 
   saveBtn.addEventListener("click", handleSaveContinue);
-  connectOllamaBtn.addEventListener("click", handleConnectOllama);
   apiKeyInput.addEventListener("keydown", function (e) {
     if (e.key === "Enter") {
       handleSaveContinue();
@@ -720,7 +696,6 @@
     window.agentBridge = bridge;
     window.agentTerms = terminals;
     bridge.apiKeyResult.connect(onApiKeyResult);
-    bridge.ollamaResult.connect(onOllamaResult);
     bridge.terminalData.connect(onTerminalData);
     bridge.chatResult.connect(onChatResult);
     bridge.reviewApproveResult.connect(onReviewApprove);

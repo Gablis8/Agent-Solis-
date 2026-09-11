@@ -2,7 +2,7 @@ import logging
 import os
 
 from backend import config_manager
-from backend.gemini_client import test_connection
+from backend.groq_client import test_connection
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ def save_api_key(api_key):
         reason = result.get("error", "unknown error")
         return {
             "success": False,
-            "error": f"Could not connect to Gemini API. {reason}",
+            "error": f"Could not connect to Groq API. {reason}",
         }
 
     if not config_manager.save_api_key(api_key):
@@ -33,32 +33,7 @@ def save_api_key(api_key):
     config_manager.mark_gemini_configured()
     return {
         "success": True,
-        "message": "Gemini API connected successfully.",
-        "state": config_manager.get_setup_state(),
-    }
-
-
-def connect_ollama():
-    """Test the local Ollama server and mark it as the configured provider."""
-    from backend import ollama_client
-
-    host = ollama_client.OLLAMA_DEFAULT_HOST
-    model = ollama_client.OLLAMA_DEFAULT_MODEL
-
-    result = ollama_client.test_connection(host=host, model=model)
-    if not result["success"]:
-        reason = result.get("error", "unknown error")
-        return {
-            "success": False,
-            "error": f"Could not connect to Ollama. {reason}",
-        }
-
-    if not config_manager.set_ollama_config(host, model):
-        return {"success": False, "error": "Failed to save configuration locally."}
-
-    return {
-        "success": True,
-        "message": "Ollama connected successfully.",
+        "message": "Groq API connected successfully.",
         "state": config_manager.get_setup_state(),
     }
 
