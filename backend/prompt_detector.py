@@ -82,6 +82,24 @@ def _contains_letter(text: str) -> bool:
     return any(ch.isalpha() for ch in text)
 
 
+def split_agent_prompt(text: str) -> tuple[str, Optional[str]]:
+    """Metni (on-soz, prompt) olarak ayirir.
+
+    - Prompt blogu yoksa -> (metin, None) doner (siradan sohbet).
+    - Varsa -> etiketlerin DISINDA kalan her sey (preamble / kisa aciklama)
+      baslar, icerik geri doner. Prompt cok kisa/bos ise de (metin, None).
+    """
+    text = text or ""
+    match = _AGENT_BLOCK_RE.search(text)
+    if not match:
+        return text.strip(), None
+    inner = _FENCE_RE.sub("", match.group(1)).strip()
+    if len(inner) < _MIN_PROMPT_LEN or not _contains_letter(inner):
+        return text.strip(), None
+    preamble = (text[: match.start()] + text[match.end() :]).strip()
+    return preamble, inner
+
+
 # ---------------------------------------------------------------------------
 # Prompt dekorasyonu (OpenCode ciktisinin nerede bittigini yakalamak icin)
 # ---------------------------------------------------------------------------
@@ -136,12 +154,34 @@ def _self_test() -> None:
             "Verify with pytest.\n```\n[/AGENTSPACE_PROMPT]",
             "ROLE: developer\nOBJECTIVE: write tests\nVerify with pytest.",
         ),
-        # Bos / cok kisa icerik -> None.
-        (f"[AGENTSPACE_PROMPT]      [/AGENTSPACE_PROMPT]", None),
-        (f"[AGENTSPACE_PROMPT]kisa[/AGENTSPACE_PROMPT]", None),
-        # Acilis etiketi var ama kapanis yok -> None.
-        ("[AGENTSPACE_PROMPT] eksik kapanis", None),
+# Bos / cok kisa icerik -> None.
+    (f"[AGENTSPACE_PROMPT]      [/AGENTSPACE_PROMPT]", None),
+    (f"[AGENTSPACE_PROMPT]kisa[/AGENTSPACE_PROMPT]", None),
+    # Acilis etiketi var ama kapanis yok -> None.
+    ("[AGENTSPACE_PROMPT] eksik kapanis", None),
+]
+
+    # split_agent_prompt vaka lari: (input, beklenen onsoz, beklenen prompt)
+    split_cases = [
+        ("Normal soru?", "Normal soru?", None),
+        (
+            "1. Adim: Arayuz tasarlaniyor...\n"
+            "[AGENTSPACE_PROMPT]Object: index.html olustur. Bu adimda bos bir "
+            "web uygulamasi sayfasi kurulacak ve tarayicida acilabilir olacak."
+            "[/AGENTSPACE_PROMPT]",
+            "1. Adim: Arayuz tasarlaniyor...",
+            "Object: index.html olustur. Bu adimda bos bir web uygulamasi "
+            "sayfasi kurulacak ve tarayicida acilabilir olacak.",
+        ),
+        ("etiket yok", "etiket yok", None),
     ]
+    for inp, exp_preamble, exp_prompt in split_cases:
+        preamble, prompt = split_agent_prompt(inp)
+        if preamble != exp_preamble or prompt != exp_prompt:
+            failures += 1
+            print(f"[split] FAIL")
+            print(f"    beklenen : {exp_preamble!r} | {exp_prompt!r}")
+            print(f"    alinan   : {preamble!r} | {prompt!r}")
 
     failures = 0
     for idx, (inp, expected) in enumerate(cases, start=1):
@@ -161,7 +201,7 @@ def _self_test() -> None:
     if failures:
         raise SystemExit(f"prompt_detector self-test FAIL (hata sayisi={failures})")
     print("[OK] prompt_detector self-test gecti "
-          f"({len(cases)} vaka + output-contract).")
+          f"({len(cases)} ayiklama + {len(split_cases)} split + output-contract).")
 
 
 if __name__ == "__main__":
