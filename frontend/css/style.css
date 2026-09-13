@@ -580,6 +580,46 @@ body {
   margin-top: 8px;
 }
 
+.review-mode {
+  display: flex;
+  gap: 6px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #101010;
+}
+
+.mode-btn {
+  flex: 1 1 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  font-family: inherit;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.mode-btn:hover:not(.active) {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mode-btn.active {
+  background: rgba(63, 185, 80, 0.16);
+  color: var(--success);
+  border-color: rgba(63, 185, 80, 0.45);
+}
+
+.mode-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.35);
+}
+
 .review-approve {
   background: rgba(63, 185, 80, 0.12);
   color: var(--success);

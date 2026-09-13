@@ -14,8 +14,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import QFileDialog
 
-from backend import config_manager, service
-from backend.bridge_listener import OpenCodeBridge
+from backend import config_manager, groq_client, service
+from backend.bridge_listener import IDLE_QUIET, IDLE_WAIT_TIMEOUT, OpenCodeBridge
 from backend.chat_service import ChatSession
 from backend.prompt_detector import (
     build_output_contract,
@@ -196,6 +196,13 @@ class Bridge(QObject):
                 self.chatSend(_TAG_RETRY_MESSAGE)
                 return
 
+        statuses = data.get("statuses")
+        if isinstance(statuses, list) and 429 in statuses:
+            self._trace(
+                "Groq sınırına takılındı; %d. denemede başarılı." % len(statuses),
+                "ok",
+            )
+
         result = text
         if prompt is not None:
             # Ekranı temiz tut: etiket dışı kısa açıklama göster, prompt OpenCode'a gitsin.
@@ -347,8 +354,27 @@ class Bridge(QObject):
         SONUÇ DİNLEME: prompta OUTPUT CONTRACT eki konur; OpenCode son iletisine
         AGENT_TASK_DONE marker'ı ekleyince tamamlanır. Marker gelmezse timeout'ta
         elindeki kısmi çıktıyla döner (kilitlenme olmaz).
+
+        GÖNDERİM GÜVENLİĞİ (idle kapısı): prompt, OpenCode terminali en az
+        IDLE_QUIET sn sessiz kalana dek yazılmaz. Böylece sıradaki adım, önceki
+        görevi/ekranı hâlâ işleyen oturumun ORTASINA girip arabelleği bozamaz.
         """
         payload = build_output_contract(prompt)
+        # OpenCode hâlâ veri üretiyorsa gönderimi ertele; en fazla
+        # IDLE_WAIT_TIMEOUT sn beklenir, aşılırsa uyarıyla devam edilir
+        # (sonsuz tıkanmayı engellemek için son çare olarak gönderme).
+        if self.oc_bridge.seconds_since_last_data() < IDLE_QUIET:
+            self._trace("OpenCode meşgul; boşta duruma geçmesi bekleniyor...", "info")
+        idle_ok = self.oc_bridge.wait_until_idle(
+            timeout=IDLE_WAIT_TIMEOUT,
+            quiet=IDLE_QUIET,
+        )
+        if not idle_ok:
+            self._trace(
+                "OpenCode %ss içinde boşta duruma geçmedi; gönderime devam ediliyor."
+                % IDLE_WAIT_TIMEOUT,
+                "warn",
+            )
         self.oc_bridge.send(payload, capture=True)
         snap = self.oc_bridge.await_result()
         done = False
@@ -477,6 +503,26 @@ class Bridge(QObject):
     def setAutonomous(self, enabled):
         """Otonom modu aç/kapat (UI'dan isteğe bağlı çağrılabilir)."""
         self.set_autonomous(bool(enabled))
+
+    @Slot(str)
+    def setAutonomousMode(self, mode):
+        """TAM/YARI OTONOM modunu değiştir (429 park-retry politikası).
+
+        'full' -> sınırsız park-retry + promptlar arası 60sn mola (kalıcı yazılır).
+        'semi' -> 3 park (30/60/60) sonrası güvenli duruş (kalıcı yazılır).
+        """
+        mode = (mode or "").strip().lower()
+        if not groq_client.set_rate_limit_mode(mode):
+            logger.warning("Bilinmeyen otonom mod: %r", mode)
+            return
+        config_manager.set_autonomous_mode(mode)
+        label = (
+            "TAM OTONOM (sınırsız park-retry; promptlar arası 60sn mola)"
+            if mode == config_manager.AUTONOMOUS_MODE_FULL
+            else "YARI OTONOM (3 park sonrası güvenli duruş)"
+        )
+        self._trace("Mod: %s" % label, "info")
+        logger.info("Otonom mod değiştirildi: %s", label)
 
     @Slot(str)
     def deliverReviewApproveResult(self, payload):

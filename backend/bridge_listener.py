@@ -90,6 +90,29 @@ POST_SEND_DELAY = 0.1
 # geri ekoslar; marker aramasi echo bolgesini + bu payi gectin.
 ECHO_MARGIN = 200
 
+# Marker kabul penceresi (gecmissel arama, char): marker'in hemen oncesinde
+# kontrat imzasi aramak icin. Prompt kopyalari (echo/redraw/scrollback) marker,
+# "su isareti ekle:" talimat satirinin HEMEN ardidan gelir; ajanin gercek bitis
+# satiri kendi calisma logu ile gelir ve boyle bir imza tasimaz.
+ECHO_WINDOW = 40
+
+# Idle-kapi: marker goruldu ama terminal hala veri ulastiriyorsa (redraw, spin-
+# ner, arabellek vb.) tamamlanma sayilmaz. Terminal sessiz (yeni veri yok)
+# bu sure kadar beklenir.
+IDLE_QUIET = 1.0       # s: hangi kadar sure yeni veri gelmemeli
+IDLE_POLL_INTERVAL = 0.2  # s: polling araligi
+IDLE_WAIT_TIMEOUT = 45.0  # s: send() oncesi meşgul terminal bekleme siniri
+
+# OUTPUT CONTRACT (prepare_prompt) metninden alinan imza ifadeleri (kucuk harf).
+# Bunlardan birinin marker'a yakin olmasi => "bu bir prompt kopyasi, tamamlanma
+# degil" demektir.
+CONTRACT_SIGNATURES = (
+    "output contract",
+    "gorev tamamlaninca",
+    "su isareti ekle",
+    "bitis bildirimidir",
+)
+
 # ---------------------------------------------------------------------------
 # Istisnalar
 # ---------------------------------------------------------------------------
@@ -237,6 +260,7 @@ class OpenCodeBridge:
         self._bracketed = False
         self._sleeve_len = 0          # son send() icin echo-sleeve uzunlugu
         self._sleeve_warned = False   # echo spoof uyarisi yalnizca bir kez
+        self._last_data_ts = 0.0      # son veri akisi zamani (idle tespiti)
         self._marker_event = threading.Event()
         self._manual_event = threading.Event()
         self._manual_capture = ""
@@ -358,6 +382,27 @@ class OpenCodeBridge:
     # 3) SONUÇ DİNLEME (callback + polling watchdog)
     # ---------------------------------------------------------------
 
+    def _has_clean_marker(self, text: str) -> bool:
+        """Bu metindeki bir marker, ajandan GELEN bitis satiri mi?
+
+        Prompt kopyalari (echo/redraw/scrollback) marker'dan HEMEN once kontrat
+        imzalarini tasir ('su isareti ekle:', 'Gorev tamamlaninca' vb.);
+        ajanin gercek kapanis satiri ise kendi calisma logu ile gelir. Marker'in
+        hemen oncesindeki kisa pencerede kontrat imzasi YOKSA bu, gercek bitistir.
+        En az bir temiz ornek varsa True doner.
+        """
+        hay = text or ""
+        start = 0
+        while start <= len(hay):
+            idx = hay.find(self._marker, start)
+            if idx < 0:
+                break
+            lookback = hay[max(0, idx - ECHO_WINDOW): idx].lower()
+            if not any(sig in lookback for sig in CONTRACT_SIGNATURES):
+                return True
+            start = idx + 1
+        return False
+
     def feed_incoming(self, term_id: int, text: str) -> None:
         """OpenCode terminalinden gelen ham veri akisini isler.
 
@@ -374,6 +419,12 @@ class OpenCodeBridge:
             self._bracketed = True
         if _PASTE_OFF in text:
             self._bracketed = False
+
+        # Idle tespiti: gorev beklenmese bile terminalin ne zaman en son veri
+        # urettigini izleriz (siradaki gonderim windowsu).
+        now = time.monotonic()
+        with self._lock:
+            self._last_data_ts = now
 
         if not self._busy:
             return  # gorev beklenmiyor -> akis bilgisi sadece gorunum icin.
@@ -396,8 +447,18 @@ class OpenCodeBridge:
                         self._sleeve_len + ECHO_MARGIN,
                     )
             cond_passed = len(self._captured) > self._sleeve_len + ECHO_MARGIN
-            if self._marker and cond_passed and self._marker in self._captured:
-                self._marker_event.set()
+            if cond_passed and self._marker:
+                if self._has_clean_marker(self._captured):
+                    self._marker_event.set()
+                elif not self._sleeve_warned:
+                    self._sleeve_warned = True
+                    logger.warning(
+                        "bridge: marker yalnizca prompt kopyalarinda "
+                        "(echo/redraw/scrollback), tamamlanma sayilmadi "
+                        "(captured=%d, sleeve+ECHO_MARGIN=%d)",
+                        len(self._captured),
+                        self._sleeve_len + ECHO_MARGIN,
+                    )
             # Bellek guvenligi: sonraki arama sirasinda kirpilir.
             if len(self._captured) > self._capture_size * 2:
                 self._captured = self._captured[-(self._capture_size * 2):]
@@ -411,21 +472,69 @@ class OpenCodeBridge:
             self._captured = ""
             self._marker_event.clear()
 
-    def _wait_result(self, timeout: Optional[float] = None) -> ExecutionSnapshot:
-        """Marker'i (callback) bekle; sure dolarsa watchdog (polling) devreye girsin."""
-        effective = self._timeout if timeout is None else timeout
-        done = self._marker_event.wait(effective)
-        if self._stop_event.is_set():
-            raise BridgeStopped("stop() cagrildi; sonuc beklemek iptal edildi.")
+    def _seconds_since_last_data(self) -> float:
+        """Son veri akisindan bu yana gecen sure (sn). Veri hic gelmediyse +inf."""
         with self._lock:
-            output = self._captured[-(self._capture_size * 2):][-self._capture_size:]
-            marker_seen = bool(done)
-        return ExecutionSnapshot(
-            output=output,
-            success=None,  # Orchestrator cikti kalibindan kendi tespit eder.
-            marker_seen=marker_seen,
-            timed_out=not marker_seen,
-        )
+            last = self._last_data_ts
+        if last <= 0:
+            return float("inf")
+        return max(0.0, time.monotonic() - last)
+
+    def seconds_since_last_data(self) -> float:
+        """UI/gozlem: terminal en son ne kadar once veri uretti (sn)."""
+        return self._seconds_since_last_data()
+
+    def wait_until_idle(self, timeout: Optional[float] = None, quiet: Optional[float] = None) -> bool:
+        """Terminal 'quiet' sure boyunca sessiz kalana kadar bekler.
+
+        Sifirdaki prompt, OpenCode hala yeni gorevi islerken araya yazilmamasi
+        icin send() oncesi kullanilir. Sure icinde sessizlige ulasilamaz veya
+        stop() cagrilirsa False doner (cevirmek cagiranin kararindadir).
+        """
+        limit = IDLE_WAIT_TIMEOUT if timeout is None else max(0.0, float(timeout or 0))
+        silent = IDLE_QUIET if quiet is None else max(0.0, float(quiet or 0))
+        deadline = time.monotonic() + limit
+        while True:
+            if self._seconds_since_last_data() >= silent:
+                return True
+            if time.monotonic() >= deadline or self._stop_event.is_set():
+                return False
+            time.sleep(IDLE_POLL_INTERVAL)
+
+    def _wait_result(self, timeout: Optional[float] = None) -> ExecutionSnapshot:
+        """Marker'i bekle; tamamlanma ancak terminal IDLE_QUIET kadar sessizse.
+
+        Marker goruldugu AN neredeyse bitti sayilmaz: OpenCode gercekten durma
+        moduna gectigini (ardindan IDLE_QUIET sure yeni veri gelmemesi) dogrular.
+        Bu, redraw/spinner/scrollback akisinin erken 'bitti' yanilmasi imkanini
+        kapatur. Sure dolarsa watchdog elindeki kismi ciktiyla doner.
+        """
+        effective = self._timeout if timeout is None else timeout
+        deadline = time.monotonic() + effective
+        while True:
+            if self._stop_event.is_set():
+                raise BridgeStopped("stop() cagrildi; sonuc beklemek iptal edildi.")
+            with self._lock:
+                marker_seen = self._marker and self._marker_event.is_set()
+            if marker_seen and self._seconds_since_last_data() >= IDLE_QUIET:
+                with self._lock:
+                    output = self._captured[-(self._capture_size * 2):][-self._capture_size:]
+                return ExecutionSnapshot(
+                    output=output,
+                    success=None,  # Orchestrator cikti kalibindan kendi tespit eder.
+                    marker_seen=True,
+                    timed_out=False,
+                )
+            if time.monotonic() >= deadline:
+                with self._lock:
+                    output = self._captured[-(self._capture_size * 2):][-self._capture_size:]
+                return ExecutionSnapshot(
+                    output=output,
+                    success=None,
+                    marker_seen=False,
+                    timed_out=True,
+                )
+            time.sleep(IDLE_POLL_INTERVAL)
 
     def await_result(self, timeout: Optional[float] = None) -> ExecutionSnapshot:
         """Halka acik sonuc bekleme (send() sonrasi).
@@ -568,6 +677,7 @@ class OpenCodeBridge:
             self._captured = ""
             self._marker_event.clear()
             self._manual_event.clear()
+            self._last_data_ts = 0.0
             self.last_prompt = ""
             self.last_step = None
             self.last_execution = None

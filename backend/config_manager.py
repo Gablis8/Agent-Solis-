@@ -13,6 +13,11 @@ PROVIDER_GROQ = "groq"
 PROVIDER_GEMINI = "gemini"
 DEFAULT_PROVIDER = PROVIDER_GROQ
 
+AUTONOMOUS_MODE_FULL = "full"
+AUTONOMOUS_MODE_SEMI = "semi"
+_DEFAULT_AUTONOMOUS_MODE = AUTONOMOUS_MODE_FULL
+_VALID_AUTONOMOUS_MODES = {AUTONOMOUS_MODE_FULL, AUTONOMOUS_MODE_SEMI}
+
 APP_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "AgentSpace")
 CONFIG_FILE = os.path.join(APP_DATA_DIR, "config.json")
 
@@ -150,3 +155,20 @@ def reset_config():
             os.remove(CONFIG_FILE)
         except OSError as e:
             logger.error("Failed to remove config.json: %s", e)
+
+
+def get_autonomous_mode():
+    config = load_config()
+    mode = config.get("autonomous_mode", _DEFAULT_AUTONOMOUS_MODE)
+    if mode not in _VALID_AUTONOMOUS_MODES:
+        return _DEFAULT_AUTONOMOUS_MODE
+    return mode
+
+
+def set_autonomous_mode(mode):
+    if mode not in _VALID_AUTONOMOUS_MODES:
+        logger.warning("Invalid autonomous_mode %r, ignoring", mode)
+        return False
+    config = load_config()
+    config["autonomous_mode"] = mode
+    return save_config(config)

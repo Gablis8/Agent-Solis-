@@ -1,4 +1,6 @@
 import logging
+import threading
+import time
 
 from openai import (
     APIConnectionError,
@@ -19,9 +21,17 @@ GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
 
 TEST_PROMPT = "Respond with 'OK'."
 
+RATE_LIMIT_PARK_DELAYS = (30.0, 60.0, 60.0)
+RATE_LIMIT_PARK_CAP = 180.0
+AUTO_COOLDOWN_SPACING = 60.0
+
 _ROLE_ASSISTANT = "assistant"
 _ROLE_SYSTEM = "system"
 _ROLE_USER = "user"
+
+_retry_mode = config_manager.get_autonomous_mode()
+_LAST_REQUEST_TS = 0.0
+_REQUEST_SPACING_LOCK = threading.Lock()
 
 
 def _make_client(api_key):
@@ -87,6 +97,61 @@ def _friendly_error(exc, model):
     return "Groq API request failed. Check your internet connection and try again."
 
 
+def get_rate_limit_mode():
+    """Current autonomous retry mode: config_manager.AUTONOMOUS_MODE_FULL or _SEMI."""
+    return _retry_mode
+
+
+def set_rate_limit_mode(mode):
+    """Switch the 429 park-retry policy at runtime (no disk write).
+
+    'full' -> unlimited parks (keeps working all day);
+    'semi' -> bounded parks (3) then a safe stop.
+    """
+    global _retry_mode
+    if mode in (config_manager.AUTONOMOUS_MODE_FULL, config_manager.AUTONOMOUS_MODE_SEMI):
+        _retry_mode = mode
+        return True
+    return False
+
+
+def _park_delay(base_delay, exc):
+    """Resolve the sleep for a rate-limit park.
+
+    Honors Groq's `retry-after` header when present, clamped to
+    RATE_LIMIT_PARK_CAP so a broken header can never stall the app.
+    """
+    headers = getattr(exc, "headers", None)
+    if isinstance(headers, dict):
+        raw = headers.get("retry-after")
+        if raw is not None:
+            try:
+                retry_after = float(raw)
+            except (TypeError, ValueError):
+                retry_after = 0.0
+            if retry_after > 0:
+                return min(max(base_delay, retry_after), RATE_LIMIT_PARK_CAP)
+    return base_delay
+
+
+def _throttle_request():
+    """Enforce AUTO_COOLDOWN_SPACING between full-autonomy prompts.
+
+    Only active in AUTONOMOUS_MODE_FULL; the spacer sleeps on the worker
+    thread so the UI stays responsive. Prevents Groq rate limits by spacing
+    consecutive prompts ~60s apart.
+    """
+    global _LAST_REQUEST_TS
+    if get_rate_limit_mode() != config_manager.AUTONOMOUS_MODE_FULL or AUTO_COOLDOWN_SPACING <= 0:
+        return
+    with _REQUEST_SPACING_LOCK:
+        now = time.monotonic()
+        wait = AUTO_COOLDOWN_SPACING - (now - _LAST_REQUEST_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_REQUEST_TS = time.monotonic()
+
+
 def test_connection(api_key, model=None):
     if not api_key or not api_key.strip():
         return {"success": False, "error": "API key is empty"}
@@ -129,20 +194,61 @@ def generate_chat_response(messages, model=None):
 
     effective_model = (model or config_manager.get_groq_model()).strip()
     client = _make_client(api_key)
+    _throttle_request()
 
-    try:
-        response = client.chat.completions.create(
-            model=effective_model,
-            messages=_build_messages(messages),
-        )
-        text = _extract_text(response)
-        if not text:
-            return {"success": False, "error": "Groq returned an empty response."}
-        return {"success": True, "text": text, "requests": 1, "statuses": [200]}
-    except Exception as e:
-        logger.warning("Groq chat request failed (%s)", type(e).__name__)
-        code = _status_code(e)
-        base = {}
-        if code is not None:
-            base = {"requests": 1, "statuses": [code]}
-        return {**base, "success": False, "error": _friendly_error(e, effective_model)}
+    attempts = []
+    parks_done = 0
+    last_error = None
+    while True:
+        try:
+            response = client.chat.completions.create(
+                model=effective_model,
+                messages=_build_messages(messages),
+            )
+            text = _extract_text(response)
+            statuses = attempts + [200]
+            if not text:
+                return {
+                    "success": False,
+                    "error": "Groq returned an empty response.",
+                    "requests": len(attempts) + 1,
+                    "statuses": statuses,
+                }
+            logger.info(
+                "Groq chat succeeded after %d attempt(s).",
+                len(attempts) + 1,
+            )
+            return {
+                "success": True,
+                "text": text,
+                "requests": len(attempts) + 1,
+                "statuses": statuses,
+            }
+        except RateLimitError as e:
+            attempts.append(429)
+            last_error = e
+            if get_rate_limit_mode() != config_manager.AUTONOMOUS_MODE_FULL and parks_done >= len(RATE_LIMIT_PARK_DELAYS):
+                break
+            delay = RATE_LIMIT_PARK_DELAYS[min(parks_done, len(RATE_LIMIT_PARK_DELAYS) - 1)]
+            delay = _park_delay(delay, e)
+            parks_done += 1
+            logger.info(
+                "Groq rate limited (park %d/%s). Waiting %.1fs before retry.",
+                parks_done,
+                "unlimited" if get_rate_limit_mode() == config_manager.AUTONOMOUS_MODE_FULL
+                else str(len(RATE_LIMIT_PARK_DELAYS)),
+                delay,
+            )
+            time.sleep(delay)
+        except Exception as e:
+            attempts.append(_status_code(e) or 0)
+            last_error = e
+            logger.warning("Groq chat request failed (%s)", type(e).__name__)
+            break
+
+    return {
+        "requests": len(attempts),
+        "statuses": attempts,
+        "success": False,
+        "error": _friendly_error(last_error, effective_model),
+    }

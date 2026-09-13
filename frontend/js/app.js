@@ -487,6 +487,21 @@
   var reviewFeedbackInput = document.getElementById("review-feedback-input");
   var reviewTraceLog = document.getElementById("review-trace-log");
 
+  // ---------- TAM / YARI OTONOM mod seçici ----------
+
+  var modeFullBtn = document.getElementById("mode-full-btn");
+  var modeSemiBtn = document.getElementById("mode-semi-btn");
+  var currentReviewMode = "full";
+
+  function setReviewMode(mode) {
+    currentReviewMode = mode === "semi" ? "semi" : "full";
+    modeFullBtn.classList.toggle("active", currentReviewMode === "full");
+    modeSemiBtn.classList.toggle("active", currentReviewMode === "semi");
+    if (bridge) {
+      bridge.setAutonomousMode(currentReviewMode);
+    }
+  }
+
   // UI state machine: IDLE / REJECT_INPUT / CHECKPOINT_SAVING /
   // (APPROVED shown as status) / FIX_PROMPT_GENERATING / FIX_PROMPT_READY / ERROR
   var reviewBusy = false;
@@ -627,6 +642,12 @@
   reviewSendBtn.addEventListener("click", handleReviewSend);
   reviewCancelBtn.addEventListener("click", handleReviewCancel);
   reviewDoneBtn.addEventListener("click", handleReviewDone);
+  modeFullBtn.addEventListener("click", function () {
+    setReviewMode("full");
+  });
+  modeSemiBtn.addEventListener("click", function () {
+    setReviewMode("semi");
+  });
 
   // ---------- Routing ----------
 
@@ -732,7 +753,11 @@
 
     bridge.getState(function (stateJson) {
       try {
-        setupState = JSON.parse(stateJson).state || "FIRST_RUN";
+        var parsedState = JSON.parse(stateJson);
+        setupState = parsedState.state || "FIRST_RUN";
+        if (parsedState.autonomous_mode) {
+          setReviewMode(parsedState.autonomous_mode);
+        }
       } catch (e) {
         setupState = "FIRST_RUN";
       }

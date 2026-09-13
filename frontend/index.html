@@ -103,6 +103,20 @@
         <aside class="review-panel">
           <div class="review-header">Version Review</div>
           <div class="review-body">
+            <div id="review-mode" class="review-mode" role="group" aria-label="Otomatik mod">
+              <button
+                id="mode-full-btn"
+                class="mode-btn"
+                type="button"
+                title="Groq limitine takılınca bekleyip denemeye devam eder; promptlar arasında ~60sn mola verir. Gün boyu kesintisiz çalışır."
+              >TAM OTONOM</button>
+              <button
+                id="mode-semi-btn"
+                class="mode-btn"
+                type="button"
+                title="Groq limitine takılırsa 30-60-60sn bekler (3 park); sürerse güvenle durur, sen devam edersin."
+              >YARI OTONOM</button>
+            </div>
             <div id="review-idle">
               <button id="review-approve-btn" class="review-btn review-approve" type="button">&#10003; BE&#286;END&#304;M</button>
               <button id="review-reject-btn" class="review-btn review-reject" type="button">&#10007; BE&#286;ENMED&#304;M</button>

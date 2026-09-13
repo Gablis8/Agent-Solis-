@@ -11,6 +11,7 @@ def get_state():
     return {
         "state": config_manager.get_setup_state(),
         "model": config_manager.get_model(),
+        "autonomous_mode": config_manager.get_autonomous_mode(),
     }
 
 
