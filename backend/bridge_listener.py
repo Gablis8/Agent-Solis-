@@ -86,6 +86,10 @@ DEFAULT_CAPTURE_SIZE = 12000
 PRE_SEND_DELAY = 0.4
 POST_SEND_DELAY = 0.1
 
+# Echo-sleeve guvenlik payi: ConPTY yazilan metni (prompt + literal marker dahil)
+# geri ekoslar; marker aramasi echo bolgesini + bu payi gectin.
+ECHO_MARGIN = 200
+
 # ---------------------------------------------------------------------------
 # Istisnalar
 # ---------------------------------------------------------------------------
@@ -231,6 +235,8 @@ class OpenCodeBridge:
         self._busy = False
         self._captured = ""
         self._bracketed = False
+        self._sleeve_len = 0          # son send() icin echo-sleeve uzunlugu
+        self._sleeve_warned = False   # echo spoof uyarisi yalnizca bir kez
         self._marker_event = threading.Event()
         self._manual_event = threading.Event()
         self._manual_capture = ""
@@ -311,9 +317,6 @@ class OpenCodeBridge:
                 "Yazma kanali yok: 'terminal' veya 'writer' verilmedi "
                 "(veya manual_mode=True ile sadece submit_result kullanilabilir)."
             )
-        if capture:
-            self._begin_capture()
-            self._busy = True  # feed_incoming ancak lobby calisirken kabul eder.
         if self._pre_send_delay > 0:
             time.sleep(self._pre_send_delay)
 
@@ -329,7 +332,19 @@ class OpenCodeBridge:
                 payload = " ".join(part.strip() for part in text.splitlines())
         payload += "\r"
 
-        self._log(f"OPENCODE -> {len(payload)} byte yazildi (multi={is_multiline})")
+        if capture:
+            # Echo-sleeve: ekoyu (gonderilen promptun aynen donen hali) yakalama
+            # tamponuna dahil edecegimizden, marker aramasi ancak bu uzunlugun
+            # otesinde yapilir (bkz. feed_incoming).
+            self._begin_capture()
+            self._sleeve_len = len(_strip_ansi(payload))
+            self._sleeve_warned = False
+            self._busy = True  # feed_incoming ancak lobby calisirken kabul eder.
+
+        self._log(
+            f"OPENCODE -> {len(payload)} byte yazildi (multi={is_multiline}, "
+            f"sleeve={self._sleeve_len})"
+        )
         self._writer(payload)
         time.sleep(POST_SEND_DELAY)
 
@@ -366,11 +381,30 @@ class OpenCodeBridge:
         stripped = _strip_ansi(text)
         with self._lock:
             self._captured = self._captured + stripped
-            if self._marker and self._marker in self._captured:
+            if self._marker:
+                in_echo = self._marker in self._captured and (
+                    len(self._captured) <= self._sleeve_len + ECHO_MARGIN
+                )
+                if in_echo and not self._sleeve_warned:
+                    # Echo-spoof korumasi calisiyor: marker gonderilen promptun
+                    # ekosunda yakalandi, gercek model ciktisi degil -> yoksay.
+                    self._sleeve_warned = True
+                    logger.warning(
+                        "bridge: marker echo bolgesinde yakalandi, yoksayildi "
+                        "(captured=%d, sleeve+ECHO_MARGIN=%d)",
+                        len(self._captured),
+                        self._sleeve_len + ECHO_MARGIN,
+                    )
+            cond_passed = len(self._captured) > self._sleeve_len + ECHO_MARGIN
+            if self._marker and cond_passed and self._marker in self._captured:
                 self._marker_event.set()
             # Bellek guvenligi: sonraki arama sirasinda kirpilir.
             if len(self._captured) > self._capture_size * 2:
                 self._captured = self._captured[-(self._capture_size * 2):]
+
+    def echo_sleeve_len(self) -> int:
+        """Son send() icin hesaplanan echo-sleeve uzunlugu (chr cinsinden)."""
+        return self._sleeve_len
 
     def _begin_capture(self) -> None:
         with self._lock:

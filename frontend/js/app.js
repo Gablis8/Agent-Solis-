@@ -445,6 +445,32 @@
     chatInput.focus();
   }
 
+  // ---------- Otonom izleme (review panel altı) ----------
+
+  var TRACE_KINDS = ["ok", "warn", "err", "info"];
+
+  function appendTrace(text, kind) {
+    if (!reviewTraceLog) {
+      return;
+    }
+    var cls = TRACE_KINDS.indexOf(kind) !== -1 ? kind : "info";
+    var item = document.createElement("div");
+    item.className = "review-trace-item trace-" + cls;
+    var time = document.createElement("span");
+    time.className = "trace-time";
+    var d = new Date();
+    var pad = function (n) {
+      return (n < 10 ? "0" : "") + n;
+    };
+    time.textContent = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    var msg = document.createElement("span");
+    msg.textContent = text;
+    item.appendChild(time);
+    item.appendChild(msg);
+    reviewTraceLog.appendChild(item);
+    reviewTraceLog.scrollTop = reviewTraceLog.scrollHeight;
+  }
+
   // ---------- Review panel ----------
 
   var reviewIdle = document.getElementById("review-idle");
@@ -459,6 +485,7 @@
   var reviewCancelBtn = document.getElementById("review-cancel-btn");
   var reviewDoneBtn = document.getElementById("review-done-btn");
   var reviewFeedbackInput = document.getElementById("review-feedback-input");
+  var reviewTraceLog = document.getElementById("review-trace-log");
 
   // UI state machine: IDLE / REJECT_INPUT / CHECKPOINT_SAVING /
   // (APPROVED shown as status) / FIX_PROMPT_GENERATING / FIX_PROMPT_READY / ERROR
@@ -700,6 +727,7 @@
     bridge.chatResult.connect(onChatResult);
     bridge.reviewApproveResult.connect(onReviewApprove);
     bridge.reviewFeedbackResult.connect(onReviewFeedback);
+    bridge.agentTrace.connect(appendTrace);
     bridge.viewportResized.connect(onViewportResized);
 
     bridge.getState(function (stateJson) {

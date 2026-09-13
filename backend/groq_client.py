@@ -20,6 +20,7 @@ GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
 TEST_PROMPT = "Respond with 'OK'."
 
 _ROLE_ASSISTANT = "assistant"
+_ROLE_SYSTEM = "system"
 _ROLE_USER = "user"
 
 
@@ -36,14 +37,14 @@ def _build_messages(messages):
     """Convert [(role, content)] into the OpenAI/Groq chat messages format.
 
     Groq uses "assistant" where Gemini used "model"; unknown roles fall
-    back to "user".
+    back to "user". A "system" role (orchestrator kurallari) is passthrough.
     """
     out = []
     for message in messages:
         role = message.get("role") if isinstance(message, dict) else _ROLE_USER
         if role == "model":
             role = _ROLE_ASSISTANT
-        if role not in (_ROLE_USER, _ROLE_ASSISTANT):
+        if role not in (_ROLE_USER, _ROLE_ASSISTANT, _ROLE_SYSTEM):
             role = _ROLE_USER
         text = message.get("content") if isinstance(message, dict) else str(message)
         out.append({"role": role, "content": text or ""})

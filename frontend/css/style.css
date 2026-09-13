@@ -710,6 +710,71 @@ body {
   user-select: text;
 }
 
+.review-trace {
+  flex: 1 1 auto;
+  min-height: 90px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.review-trace-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.review-trace-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.review-trace-log:empty::after {
+  content: "Otonom ad\u0131mlar burada izlenir.";
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.review-trace-item {
+  display: flex;
+  gap: 6px;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.trace-time {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.trace-ok {
+  color: var(--success);
+}
+
+.trace-warn {
+  color: var(--warning);
+}
+
+.trace-err {
+  color: var(--danger);
+}
+
+.trace-info {
+  color: var(--text-secondary);
+}
+
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;

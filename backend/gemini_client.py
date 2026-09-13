@@ -59,7 +59,7 @@ def _statuses(attempts):
     return [attempt.get("status") for attempt in attempts]
 
 
-def _generate_with_retry(client, model, contents):
+def _generate_with_retry(client, model, contents, system_instruction=None):
     """Call generate_content, retrying only transient 5xx errors once.
 
     Every SDK call below maps to exactly one HTTP request (the SDK is
@@ -75,7 +75,16 @@ def _generate_with_retry(client, model, contents):
             logger.info("Gemini 5xx error (%s), retrying in %.1fs", _redact(last_error), delay)
             time.sleep(delay)
         try:
-            response = client.models.generate_content(model=model, contents=contents)
+            kwargs = {}
+            if system_instruction:
+                from google.genai import types
+
+                kwargs["config"] = types.GenerateContentConfig(
+                    system_instruction=system_instruction
+                )
+            response = client.models.generate_content(
+                model=model, contents=contents, **kwargs
+            )
             attempts.append({"status": 200, "type": "ok"})
             return {"ok": True, "response": response, "attempts": attempts}
         except Exception as exc:
@@ -96,16 +105,22 @@ def _build_contents(messages):
 
     The SDK requires {"role", "parts": [{"text"}]}; the older
     {"role", "content"} shape fails pydantic validation before any request
-    is sent.
+    is sent. `system` rolündeki mesajlar ayrıştırılıp `system_instruction`
+    olarak döndürülür (Gemini rol listesinde system yoktur).
     """
+    system_parts = []
     contents = []
     for message in messages:
         role = message.get("role") if isinstance(message, dict) else _ROLE_USER
+        text = message.get("content") if isinstance(message, dict) else str(message)
+        if role == "system":
+            if text:
+                system_parts.append(text)
+            continue
         if role not in (_ROLE_USER, _ROLE_MODEL):
             role = _ROLE_USER
-        text = message.get("content") if isinstance(message, dict) else str(message)
         contents.append({"role": role, "parts": [{"text": text or ""}]})
-    return contents
+    return contents, "\n\n".join(system_parts)
 
 
 def test_connection(api_key, model=None):
@@ -166,8 +181,10 @@ def generate_chat_response(messages, model=None):
     call = None
     try:
         client = genai.Client(api_key=api_key)
-        contents = _build_contents(messages)
-        call = _generate_with_retry(client, effective_model, contents)
+        contents, system_instruction = _build_contents(messages)
+        call = _generate_with_retry(
+            client, effective_model, contents, system_instruction=system_instruction
+        )
         logger.info(
             "Gemini chat request for %d message(s) took %d request(s): %s",
             len(contents),
