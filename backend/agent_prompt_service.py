@@ -2,12 +2,12 @@
 agent_prompt_service.py — AgentSpace otomatik kodlama-prompt servisi.
 
 Akis:
-    kullanici (chat)  ->  Groq (kontrat talimati ile)  ->  kodlama promptu
+    kullanici (chat)  ->  Gemini (kontrat talimati ile)  ->  kodlama promptu
                      ->  [AGENTSPACE_PROMPT]...[/AGENTSPACE_PROMPT]  icinde doner
                      ->  prompt_detector.extract_agent_prompt() ayiklar
                      ->  OpenCode'a otomatik gonderilir (bridge)
                      ->  sonuc terminalden alinir
-                     ->  Groq'a "devam/sonraki adim" olarak beslenir
+                     ->  Gemini'ye "devam/sonraki adim" olarak beslenir
                      ->  TASK_COMPLETE olana kadar tekrar.
 
 SIradan mesajlar (selamlasma vb.) etiket uretmez -> asla OpenCode'a gitmez.
@@ -19,7 +19,7 @@ import logging
 from typing import Any, Callable, Optional
 
 from backend import config_manager
-from backend.groq_client import generate_chat_response as _groq_chat
+from backend.gemini_client import generate_chat_response as _gemini_chat
 from backend.prompt_detector import (
     AGENT_TASK_MARKER,
     extract_agent_prompt,
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 # Sabitler
 # ---------------------------------------------------------------------------
 
-DEFAULT_MODEL = None  # None -> config_manager.get_groq_model() kullanilir.
+DEFAULT_MODEL = None  # None -> config_manager.get_model() kullanilir.
 
 # Tek dongude en fazla (uret + gonder + sonuc-dinle) tur sayisi.
 DEFAULT_MAX_ROUNDS = 30
@@ -75,7 +75,7 @@ _CONTINUE_INSTRUCTION = (
 
 
 class CodingPromptSession:
-    """Konusma gecmisini tutar ve Groq'tan (kontratli) kodlama promptu alir.
+    """Konusma gecmisini tutar ve Gemini'den (kontratli) kodlama promptu alir.
 
     backend_call parametresi inject edilebilir; boylece API gerektirmeden
     test edilebilir (offline demo).
@@ -87,8 +87,8 @@ class CodingPromptSession:
         backend_call: Optional[Callable[[list, Optional[str]], dict]] = None,
         history_window: int = 12,
     ) -> None:
-        self._model = model if model else config_manager.get_groq_model()
-        self._backend_call = backend_call or _groq_chat
+        self._model = model if model else config_manager.get_model()
+        self._backend_call = backend_call or _gemini_chat
         self._window = history_window
         self._history: list[dict[str, str]] = []
         self._stop = False
@@ -110,9 +110,9 @@ class CodingPromptSession:
     # ---- Uretim ----
 
     def generate(self, user_text: str) -> dict[str, Any]:
-        """Kullanici metnini kontrat talimati + gecmis ile Groq'a gonderir.
+        """Kullanici metnini kontrat talimati + gecmis ile Gemini'ye gonderir.
 
-        Returns: {"success", "text"} / {"success", "error"} (groq_client formati).
+        Returns: {"success", "text"} / {"success", "error"} (gemini_client formati).
         """
         user_text = (user_text or "").strip()
         if not user_text:
@@ -146,11 +146,11 @@ class CodingPromptSession:
         """Faz 1 + Faz 2 dongusu bir arada.
 
         Kullanicinin ilk isteginden baslar; her turda:
-          1) Groq'dan kodlama promptu alinir (kontratli),
+          1) Gemini'den kodlama promptu alinir (kontratli),
           2) Agent prompt var mi? Yoksa -> siradan mesaj, dongu biter.
           3) auto_forward ise prompt OpenCode'a gonderilir (oc.send),
           4) oc.await_result(timeout) ile OpenCode ciktisi dinlenir,
-          5) Cikti Groq'a "devam" olarak beslenir (CONTINUE_INSTRUCTION),
+          5) Cikti Gemini'ye "devam" olarak beslenir (CONTINUE_INSTRUCTION),
           6) TASK_COMPLETE / etiket yok -> biter.
 
         Olaylar (on_event dict'leri) sirayla toplanip donulur:
@@ -241,13 +241,13 @@ class CodingPromptSession:
 
 
 # ---------------------------------------------------------------------------
-# Offline uctan uca demo: API / Groq gerektirmez.
+# Offline uctan uca demo: API / Gemini gerektirmez.
 #      python -m backend.agent_prompt_service
 # ---------------------------------------------------------------------------
 
 
 def _run_offline_demo() -> None:
-    """Fake Groq + fake OpenCode ile Faz 2 dongusunu dogrular."""
+    """Fake Gemini + fake OpenCode ile Faz 2 dongusunu dogrular."""
     import threading
     import time
 
@@ -257,7 +257,7 @@ def _run_offline_demo() -> None:
     print("agent_prompt_service — OFFLINE OTONOM DONGU DEMO")
     print("=" * 72)
 
-    # ---- Fake Groq: kontrat sartlarina uyan deterministik yanitlar ----
+    # ---- Fake Gemini: kontrat sartlarina uyan deterministik yanitlar ----
     class FakeAI:
         def __init__(self):
             self.calls = 0
@@ -354,14 +354,14 @@ def _run_offline_demo() -> None:
 
 
 def _run_live_check(api_key: str) -> None:
-    """GROQ_API_KEY / kayitli anahtar ile gercek Groq'tan kontratli prompt dogrular."""
+    """Google Gemini API anahtari / kayitli anahtar ile gercek Gemini'den kontratli prompt dogrular."""
     import json
 
     from backend import config_manager
-    from backend.groq_client import generate_chat_response
+    from backend.gemini_client import generate_chat_response
     from backend.prompt_detector import has_agent_prompt
 
-    config_manager.save_api_key(api_key)  # provider=groq ayarlar
+    config_manager.save_api_key(api_key)  # provider=gemini ayarlar
     session = CodingPromptSession()
     result = session.generate("bana bir hesap makinesi yapma promtu ver")
     if not result.get("success"):
@@ -372,7 +372,7 @@ def _run_live_check(api_key: str) -> None:
     print(text[:300])
     print("\n[LIVE] Etiketli prompt varligi:", has_agent_prompt(text))
     ok = has_agent_prompt(text)
-    print("[LIVE]", "OK — gercek Groq kontratli prompt uretti." if ok else "FAIL")
+    print("[LIVE]", "OK — gercek Gemini kontratli prompt uretti." if ok else "FAIL")
     return ok
 
 

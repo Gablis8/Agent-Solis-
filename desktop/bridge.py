@@ -14,7 +14,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import QFileDialog
 
-from backend import config_manager, groq_client, service
+from backend import config_manager, service
 from backend.bridge_listener import IDLE_QUIET, IDLE_WAIT_TIMEOUT, OpenCodeBridge
 from backend.chat_service import ChatSession
 from backend.prompt_detector import (
@@ -30,25 +30,25 @@ logger = logging.getLogger(__name__)
 # OpenCode görev sonucunun (AGENT_TASK_DONE marker) bekleneceği azami süre (sn).
 AGENT_RESULT_TIMEOUT = 900.0
 
-# Ajan görev devam sinyali: "BEĞENDİM" onayından sonra Groq'a gönderilir
+# Ajan görev devam sinyali: "BEĞENDİM" onayından sonra Gemini'ye gönderilir
 # (TEK PROMPT kuralı: kullanıcı onayı gelmeden ikinci prompt üretilmez).
 APPROVE_CONTINUE_MESSAGE = "BEĞENDİM. Sıradaki promptu ver."
 
 # FULL OTONOM MOD: bir OpenCode görevi başarıyla bitince sıradaki adımı
-# kendiliğinden üretmesi için Groq'a otomatik gönderilen devam sinyali.
+# kendiliğinden üretmesi için Gemini'ye otomatik gönderilen devam sinyali.
 AUTO_CONTINUE_MESSAGE = "Devam et. Otomatik modda sıradaki adımı üret."
 
 # Otonom modda tek bir proje için çalıştırılabilecek azami adım sayısı
 # (güvenlik kapak: limitless döngüye girmesini önler).
 AUTONOMOUS_MAX_STEPS = 25
 
-# Groq tarafından proje bittiği bildirimi (bkz. chat_service SYSTEM_PROMPT kural 6).
+# Gemini tarafından proje bittiği bildirimi (bkz. chat_service SYSTEM_PROMPT kural 6).
 PROJECT_COMPLETE_MARKER = "TASK_COMPLETE"
 
-# Groq etiket olmadan adım üretirse otomatik yeniden-üretme deneme sayısı.
+# Gemini etiket olmadan adım üretirse otomatik yeniden-üretme deneme sayısı.
 _TAG_RETRY_MAX = 2
 
-# Etiketsiz adım üretiminde Groq'a gönderilen yeniden-üretme talimatı.
+# Üretilen etiketsiz adım için Gemini'ye gönderilen yeniden-üretme talimatı.
 _TAG_RETRY_MESSAGE = (
     "Bir önceki yanıtındaki kodlama adımını, tek adım olarak, "
     "[AGENTSPACE_PROMPT] ile [/AGENTSPACE_PROMPT] etiketlerinin ARASINA yazarak "
@@ -102,7 +102,7 @@ class Bridge(QObject):
         self.terminals = TerminalManager(on_data=self._on_terminal_data)
         self.chat_session = ChatSession()
 
-        # Groq ile sol paneldeki OpenCode penceresi arasındaki otomatik köprü.
+        # Gemini ile sol paneldeki OpenCode penceresi arasındaki otomatik köprü.
         # Terminal verisi feed_incoming ile beslenir; promptlar send() ile
         # terminale yazılıp Enter tetiklenir, sonuçlar marker ile dinlenir.
         self.oc_bridge = OpenCodeBridge(
@@ -183,14 +183,14 @@ class Bridge(QObject):
         text = data.get("text") or ""
         prompt = extract_agent_prompt(text)
 
-        # FIX-2 (tag-recovery): Groq bir kodlama adımını ETİKETSİZ üretirse
+        # FIX-2 (tag-recovery): Gemini bir kodlama adımını ETİKETSİZ üretirse
         # otomatik olarak etiketli formatta yeniden üretmesini ister (sınırlı deneme).
         if prompt is None and looks_like_untagged_task(text):
             if self._tag_retries < _TAG_RETRY_MAX:
                 self._tag_retries += 1
                 self.chatResult.emit(
                     True,
-                    "Groq kodlama adımını etiketsiz üretti; etiketli formatta "
+                    "Gemini kodlama adımını etiketsiz üretti; etiketli formatta "
                     "yeniden isteniyor...",
                 )
                 self.chatSend(_TAG_RETRY_MESSAGE)
@@ -199,7 +199,7 @@ class Bridge(QObject):
         statuses = data.get("statuses")
         if isinstance(statuses, list) and 429 in statuses:
             self._trace(
-                "Groq sınırına takılındı; %d. denemede başarılı." % len(statuses),
+                "Gemini sınırına takılındı; %d. denemede başarılı." % len(statuses),
                 "ok",
             )
 
@@ -211,7 +211,7 @@ class Bridge(QObject):
             result += "\n\n" + self._queue_agent_forward(prompt)
         self.chatResult.emit(True, result)
 
-        # Proje bitti bildirimi: Groq etiketli OLMAYAN kapanış mesajında
+        # Proje bitti bildirimi: Gemini etiketli OLMAYAN kapanış mesajında
         # TASK_COMPLETE yazar; çalıştırılabilir giriş noktasını doğrula ve bildir.
         if prompt is None and PROJECT_COMPLETE_MARKER in text:
             self._report_project_completion()
@@ -306,7 +306,7 @@ class Bridge(QObject):
         )
         self._trace("Proje bitti — giriş noktası BULUNAMADI", "warn")
 
-    # ---------- Groq -> OpenCode otomatik köprü (TEK PROMPT) ----------
+    # ---------- Gemini -> OpenCode otomatik köprü (TEK PROMPT) ----------
 
     def _queue_agent_forward(self, prompt):
         """Ayıklanan tekil promptu OpenCode terminaline (Enter ile) kuyruğa alır.
@@ -416,7 +416,7 @@ class Bridge(QObject):
         """Bir ajan görevi bitti.
 
         Bekleyen adım varsa önce onu çalıştır; yoksa ve görev başarılıysa FULL
-        OTONOM modda sıradaki adımı Groq'tan otomatik iste. Görev timeout/hatalı
+        OTONOM modda sıradaki adımı Gemini'den otomatik iste. Görev timeout/hatalı
         ise ya da plan TASK_COMPLETE ile bittiyse akış durur.
         """
         data = {}
@@ -471,7 +471,7 @@ class Bridge(QObject):
             self._continue_autonomous()
 
     def _continue_autonomous(self):
-        """FULL OTONOM adım: OpenCode işini bitirdiyse Groq'tan sıradaki promptu iste.
+        """FULL OTONOM adım: OpenCode işini bitirdiyse Gemini'den sıradaki promptu iste.
 
         Adım sınırı (AUTONOMOUS_MAX_STEPS) dolarsa durur ve kullanıcı onayı ister.
         """
@@ -485,7 +485,7 @@ class Bridge(QObject):
                 "(Otomatik mod adım sınırına ulaştı; kullanıcı onayı bekleniyor.)",
             )
             return
-        self._trace("Otomatik devam — sıradaki adım Groq'tan isteniyor.", "info")
+        self._trace("Otomatik devam — sıradaki adım Gemini'den isteniyor.", "info")
         self.chatSend(AUTO_CONTINUE_MESSAGE)
 
     def set_autonomous(self, enabled: bool):
@@ -506,20 +506,20 @@ class Bridge(QObject):
 
     @Slot(str)
     def setAutonomousMode(self, mode):
-        """TAM/YARI OTONOM modunu değiştir (429 park-retry politikası).
+        """TAM/YARI OTONOM modunu değiştirir.
 
-        'full' -> sınırsız park-retry + promptlar arası 60sn mola (kalıcı yazılır).
-        'semi' -> 3 park (30/60/60) sonrası güvenli duruş (kalıcı yazılır).
+        Mod seçimi kalıcı olarak yazılır ve UI'a yansıtılır. (Bu modlar
+        önceden Groq'un 429 park-retry politikasını yönetiyordu; sağlayıcı
+        artık Gemini olduğundan yalnızca tercih olarak saklanır.)
         """
         mode = (mode or "").strip().lower()
-        if not groq_client.set_rate_limit_mode(mode):
+        if not config_manager.set_autonomous_mode(mode):
             logger.warning("Bilinmeyen otonom mod: %r", mode)
             return
-        config_manager.set_autonomous_mode(mode)
         label = (
-            "TAM OTONOM (sınırsız park-retry; promptlar arası 60sn mola)"
+            "TAM OTONOM"
             if mode == config_manager.AUTONOMOUS_MODE_FULL
-            else "YARI OTONOM (3 park sonrası güvenli duruş)"
+            else "YARI OTONOM"
         )
         self._trace("Mod: %s" % label, "info")
         logger.info("Otonom mod değiştirildi: %s", label)

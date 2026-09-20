@@ -1,8 +1,8 @@
 """
 orchestrator.py - AgentSpace'in "Şef / Akış Yöneticisi" modülü.
 
-Bu modül; yüksek seviyeli bir yazılım isteğini (user_goal) alır, Groq'un
-OpenAI-uyumlu chat/completions endpoint'ini doğrudan HTTP POST ile çağırarak
+Bu modül; yüksek seviyeli bir yazılım isteğini (user_goal) alır, Google
+Gemini'nin generateContent REST endpoint'ini doğrudan HTTP POST ile çağırarak
 küçük, sıralı kodlama adımlarının promptlarını üretir ve aşamalı olarak akışı
 yönetir. Mevcut AutoGen dosyalarından (team/task/termination/chat_agent)
 esinlenerek şu 4 temel mekanizma burada birebir (ama sıfır bağımlılıkla)
@@ -10,12 +10,12 @@ uygulanmıştır:
 
   1) STATE MANAGEMENT  -> save_state() / load_state()   (JSON-uyumlu dict)
   2) PAUSE / RESUME / RESET -> akış kontrolü
-  3) HANDOFF & DYNAMIC PROMPTING -> Groq API + generate_next_step_prompt()
+  3) HANDOFF & DYNAMIC PROMPTING -> Gemini API + generate_next_step_prompt()
   4) TASK TERMINATION  -> is_completed() / TASK_COMPLETE sinyali
 
 Bağımlılıklar: Sadece Python standart kütüphanesi (json, os, re, time,
-dataclasses, typing, urllib). Hiçbir AutoGen / pydantic / openai paketi
-import edilmez.
+dataclasses, typing, urllib). Hiçbir AutoGen / pydantic / openai / google-genai
+paketi import edilmez (REST endpoint doğrudan çağrılır).
 """
 
 from __future__ import annotations
@@ -33,20 +33,20 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 # Sabitler
 # ---------------------------------------------------------------------------
 
-# Groq'un OpenAI-uyumlu chat tamamlama endpoint'i (docs: console.groq.com/docs/openai).
-GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+# Google Gemini generateContent REST endpoint'i (v1beta yolu).
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 
 # Varsayılan model (yapıcıda değiştirilebilir).
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_MODEL = "gemini-3.8-flash"
 
-# Bir görevin tamamlandığını bildiren sinyal. Hem Groq çıktısında hem de
+# Bir görevin tamamlandığını bildiren sinyal. Hem Gemini çıktısında hem de
 # ajan çıktısında aranır.
 COMPLETION_SIGNAL = "TASK_COMPLETE"
 
 # Varsayılan akış sınırları (yapıcıda değiştirilebilir).
 DEFAULT_MAX_STEPS = 50          # Maksimum başarılı kodlama adımı sayısı.
 DEFAULT_MAX_FIX_ATTEMPTS = 5    # Tek bir adım için maksimum düzeltme denemesi.
-DEFAULT_HISTORY_WINDOW = 12     # Groq'a gönderilen son mesaj sayısı (bağlam penceresi).
+DEFAULT_HISTORY_WINDOW = 12     # Gemini'ye gönderilen son mesaj sayısı (bağlam penceresi).
 
 # Varsayılan HTTP/retry ayarları.
 DEFAULT_TIMEOUT = 60            # Saniye cinsinden connection/timeout.
@@ -70,8 +70,8 @@ class OrchestratorError(Exception):
     """Orchestrator ailesinin temel hata tipi."""
 
 
-class GroqAPIError(OrchestratorError):
-    """Groq API çağrısı başarısız olduğunda fırlatılır."""
+class GeminiAPIError(OrchestratorError):
+    """Gemini API çağrısı başarısız olduğunda fırlatılır."""
 
     def __init__(self, message: str, code: Optional[int] = None) -> None:
         super().__init__(message)
@@ -211,7 +211,7 @@ class Orchestrator:
         self._started_at: float = time.time()
         self._updated_at: float = self._started_at
 
-        # Groq'a gönderilecek kısa süreli bağlam geçmişi (history window'a kadar).
+        # Gemini'ye gönderilecek kısa süreli bağlam geçmişi (history window'a kadar).
         self._message_history: list[dict[str, str]] = []
 
         # Tamamlanan adımların kısa özetleri (bir sonraki adımı bağlamlandırmak için).
@@ -297,7 +297,7 @@ class Orchestrator:
         """Akışı duraklatır.
 
         Duraklatılmışken generate_next_step_prompt() çağrılırsa PausedError
-        fırlatır; böylece yeni prompt üretimi ve Groq istekleri durur.
+        fırlatır; böylece yeni prompt üretimi ve Gemini istekleri durur.
         """
         self._paused = True
         self._status = "paused"
@@ -343,7 +343,7 @@ class Orchestrator:
         """Görev tamamlandı mı?
 
         True döner; şu durumlardan biri gerçekleşmişse:
-          - Groq veya ajan çıktısında TASK_COMPLETE sinyali yakalandı,
+          - Gemini veya ajan çıktısında TASK_COMPLETE sinyali yakalandı,
           - max_steps aşıldı ya da max_fix_attempts tükendi.
         """
         return self._completed or self._status in ("completed", "failed")
@@ -383,7 +383,7 @@ class Orchestrator:
         return COMPLETION_SIGNAL if match else None
 
     # -------------------------------------------------------------
-    # 3) HANDOFF & DYNAMIC PROMPTING (Groq entegrasyonu)
+    # 3) HANDOFF & DYNAMIC PROMPTING (Gemini entegrasyonu)
     # -------------------------------------------------------------
 
     def generate_next_step_prompt(
@@ -399,7 +399,7 @@ class Orchestrator:
           (b) Sonraki:    bir önceki ajanın kod/test çıktısını alır.
           (c) Test BAŞARISIZ:  sadece hatayı düzeltmeye odaklanan FIX promptu üretir.
           (d) Test BAŞARILI:   bir sonraki mantıksal adım için NEXT promptu üretir.
-              Groq, görevin tamamlandığını düşünürse "TASK_COMPLETE" sinyali verir
+              Gemini, görevin tamamlandığını düşünürse "TASK_COMPLETE" sinyali verir
               ve akış is_completed() ile sonlanır.
 
         Args:
@@ -410,7 +410,7 @@ class Orchestrator:
         Raises:
             PausedError: Orchestrator duraklatılmışken çağrılırsa.
             CompletedError: Görev zaten tamamlanmışken çağrılırsa.
-            GroqAPIError: Groq isteği başarısız olursa.
+            GeminiAPIError: Gemini isteği başarısız olursa.
         """
         if self._paused:
             raise PausedError(
@@ -531,11 +531,11 @@ class Orchestrator:
     ) -> StepResult:
         """Üretilen yanıtı kontrol edip StepResult'a dönüştürür.
 
-        Groq yanıtında TASK_COMPLETE varsa akış sonlandırılır.
+        Gemini yanıtında TASK_COMPLETE varsa akış sonlandırılır.
         """
         signal = self._check_signal(response)
         if signal:
-            self._mark_completed(f"Groq {signal} sinyali verdi (adım {self._step_index}).", signal)
+            self._mark_completed(f"Gemini {signal} sinyali verdi (adım {self._step_index}).", signal)
             return StepResult(
                 prompt=response,
                 kind=kind,
@@ -553,7 +553,7 @@ class Orchestrator:
             reason=None,
         )
 
-    # ----- Prompt kompozisyonları (Groq'a gönderilen meta talimatlar) -----
+    # ----- Prompt kompozisyonları (Gemini'ye gönderilen meta talimatlar) -----
 
     def _compose_first_step_prompt(self, goal: str) -> str:
         """(a) İlk adım: hedefi analiz et, en küçük mantıksal ilk adımı iste."""
@@ -616,7 +616,7 @@ class Orchestrator:
         if len(self._message_history) > self._history_window * 2:
             del self._message_history[: len(self._message_history) - self._history_window * 2]
 
-    # ----- Groq API erişimi (saf HTTP POST, OpenAI-uyumlu) -----
+    # ----- Gemini API erişimi (saf HTTP POST, REST generateContent) -----
 
     def _system_prompt(self) -> str:
         return (
@@ -632,65 +632,83 @@ class Orchestrator:
         )
 
     def _call_llm(self, user_message: str) -> str:
-        """Groq'a tek turluk istek gönderip metin yanıtını döndürür."""
+        """Gemini'ye tek turluk istek gönderip metin yanıtını döndürür."""
         conversation = list(self._message_history[-self._history_window:])
-        response = self._post_chat_completion(conversation, user_message)
+        response = self._post_generate_content(conversation, user_message)
         text = _extract_output_text(response)
         if not text:
-            raise GroqAPIError("Groq boş yanıt döndürdü.")
+            raise GeminiAPIError("Gemini boş yanıt döndürdü.")
         return text
 
-    def _post_chat_completion(
+    def _build_gemini_contents(
+        self, conversation: Sequence[dict[str, str]], user_message: str
+    ) -> list[dict[str, Any]]:
+        """Sohbet geçmişini Gemini contents formatına çevirir.
+
+        `system` rolü kaldırılır (systemInstruction olarak ayrıca gönderilir);
+        `assistant` -> `model`'e, bilinmeyen roller `user`'a çevrilir. Son mesaj
+        olarak güncel kullanıcı isteği eklenir.
+        """
+        contents: list[dict[str, Any]] = []
+        for message in conversation:
+            role = message.get("role", "user")
+            text = message.get("content", "") or ""
+            if role == "system":
+                continue
+            if role == "assistant":
+                role = "model"
+            if role not in ("user", "model"):
+                role = "user"
+            contents.append({"role": role, "parts": [{"text": text}]})
+        contents.append({"role": "user", "parts": [{"text": user_message}]})
+        return contents
+
+    def _post_generate_content(
         self, conversation: Sequence[dict[str, str]], user_message: str
     ) -> dict[str, Any]:
-        """OpenAI-uyumlu /chat/completions endpoint'ine HTTP POST yapar.
+        """Google Gemini generateContent REST endpoint'ine HTTP POST yapar.
 
-        Not: Olası 403/1010 (Cloudflare) engelini aşmak için Groq CDN'sinin
-        kabul ettiği bir User-Agent gönderilir. Buna rağmen 403 alınırsa
-        projede zaten kurulu olan `openai` SDK'sını kullanmak gerekir
-        (bkz. backend/groq_client.py).
+        API anahtarı URL query parametresi (`?key=...`) ile gönderilir (Google
+        AI Studio anahtarları için desteklenen yöntem); gövdede asla anahtar yok.
         """
         body = {
-            "model": self._model,
-            "temperature": self._temperature,
-            "messages": [
-                {"role": "system", "content": self._system_prompt()},
-                *conversation[-self._history_window:],
-                {"role": "user", "content": user_message},
-            ],
+            "contents": self._build_gemini_contents(
+                conversation[-self._history_window:], user_message
+            ),
+            "systemInstruction": {"parts": [{"text": self._system_prompt()}]},
+            "generationConfig": {"temperature": self._temperature},
         }
         payload = json.dumps(body).encode("utf-8")
+        url = f"{GEMINI_ENDPOINT}/{self._model}:generateContent?key={self._api_key}"
         request = urllib.request.Request(
-            GROQ_ENDPOINT,
+            url,
             data=payload,
             method="POST",
             headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "Authorization": f"Bearer {self._api_key}",
-                "User-Agent": "OpenAI/Python 1.40.0",
             },
         )
 
-        last_error: Exception = GroqAPIError("Bilinmeyen Groq hatası.")
+        last_error: Exception = GeminiAPIError("Bilinmeyen Gemini hatası.")
         for attempt in range(1, self._retries + 1):
             try:
                 with urllib.request.urlopen(request, timeout=self._timeout) as resp:
                     raw = resp.read().decode("utf-8", errors="replace")
                 parsed = json.loads(raw)
-                if "choices" not in parsed:
-                    raise GroqAPIError("Groq yanıtında 'choices' bulunamadı.")
+                if "candidates" not in parsed:
+                    raise GeminiAPIError("Gemini yanıtında 'candidates' bulunamadı.")
                 return parsed
             except urllib.error.HTTPError as exc:
                 detail = _read_http_error_body(exc)
-                last_error = GroqAPIError(friendly_http_error(exc.code, detail), code=exc.code)
+                last_error = GeminiAPIError(friendly_http_error(exc.code, detail), code=exc.code)
                 if exc.code in (429,) or exc.code >= 500:
                     if attempt < self._retries:
                         time.sleep(self._backoff * attempt)
                         continue
                 raise last_error
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                last_error = GroqAPIError(f"Groq'a ulaşılamadı: {exc}")
+                last_error = GeminiAPIError(f"Gemini'ye ulaşılamadı: {exc}")
                 if attempt < self._retries:
                     time.sleep(self._backoff * attempt)
                     continue
@@ -749,9 +767,10 @@ class Orchestrator:
 # ---------------------------------------------------------------------------
 
 def _extract_output_text(response: dict[str, Any]) -> str:
-    """choices[0].message.content alanını güvenle çıkarır."""
+    """Gemini candidates[0].content.parts[*].text alanını güvenle çıkarır."""
     try:
-        return response["choices"][0]["message"]["content"] or ""
+        parts = response["candidates"][0]["content"]["parts"]
+        return "".join(p.get("text", "") for p in parts if isinstance(p, dict))
     except (KeyError, IndexError, TypeError):
         return ""
 
@@ -774,22 +793,17 @@ def _read_http_error_body(exc: urllib.error.HTTPError) -> str:
 def friendly_http_error(code: int, detail: str = "") -> str:
     """HTTP durum kodunu kullanıcı dostu bir mesaja çevirir."""
     prefix = f" (API detayı: {detail})" if detail.strip() else ""
-    if code == 401:
-        return "Groq API anahtarı geçersiz." + prefix
-    if code == 403:
-        return (
-            "Groq izin verdi (403). Model kısıtlı ya da istek Cloudflare "
-            "tarafından engellenmiş olabilir." + prefix + (
-                " Bu durumda backend/groq_client.py'deki `openai` SDK yaklaşımını kullanın."
-                if code == 403 and not detail
-                else ""
-            )
-        )
+    if code == 400:
+        if "API_KEY_INVALID" in detail:
+            return "Gemini API anahtarı geçersiz." + prefix
+        return "Gemini isteği reddetti (400). Mesaj veya model yapılandırması geçersiz olabilir." + prefix
+    if code in (401, 403):
+        return "Gemini kimlik doğrulaması başarısız. API anahtarını kontrol et." + prefix
     if code == 404:
-        return f"Groq modeli bulunamadı ({code})." + prefix
+        return f"Gemini modeli bulunamadı ({code})." + prefix
     if code == 429:
-        return "Groq hız limiti aşıldı; bir dakika bekleyip tekrar deneyin." + prefix
-    return f"Groq API isteği başarısız oldu (HTTP {code})." + prefix
+        return "Gemini hız limiti aşıldı; bir dakika bekleyip tekrar deneyin." + prefix
+    return f"Gemini API isteği başarısız oldu (HTTP {code})." + prefix
 
 
 def _compact_summary(text: str, limit: int = 500) -> str:
@@ -801,11 +815,11 @@ def _compact_summary(text: str, limit: int = 500) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Alıştırma / demo bloğu: GROQ_API_KEY ortam değişkeni ile test edilebilir.
+# Alıştırma / demo bloğu: GEMINI_API_KEY ortam değişkeni ile test edilebilir.
 # ---------------------------------------------------------------------------
 
 def _offline_demo() -> None:
-    """GROQ_API_KEY gerektirmeyen durum-çekirdeği (state machine) testleri."""
+    """GEMINI_API_KEY gerektirmeyen durum-çekirdeği (state machine) testleri."""
     orch = Orchestrator(api_key="test-key", user_goal="Demo görev")
 
     # save_state -> JSON -> load_state yuvarlak yol (round-trip) testi.
@@ -828,7 +842,7 @@ def _offline_demo() -> None:
 
 
 def _online_demo(api_key: str) -> None:
-    """GROQ API anahtarı ile gerçek uçtan uca mini akış (2 adım)."""
+    """Gemini API anahtarı ile gerçek uçtan uca mini akış (2 adım)."""
     goal = "Şık, geçmişi tutan bir web hesap makinesi yap"
     orch = Orchestrator(api_key=api_key, user_goal=goal)
 
@@ -869,16 +883,16 @@ def _online_demo(api_key: str) -> None:
 
 def _main() -> None:
     api_key = (
-        os.environ.get("GROQ_API_KEY")
-        or os.environ.get("AGENTSPACE_GROQ_API_KEY")
+        os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("AGENTSPACE_GEMINI_API_KEY")
         or ""
     ).strip()
 
     if not api_key:
         print(
-            "GROQ_API_KEY ortam değişkeni yok.\n"
+            "GEMINI_API_KEY ortam değişkeni yok.\n"
             "Sadece çevrimdışı (offline) durum-çekirdeği testleri çalıştırılacak.\n"
-            "Gerçek Groq akışı için:  set GROQ_API_KEY=<anahtar>  &&  python orchestrator.py\n"
+            "Gerçek Gemini akışı için:  set GEMINI_API_KEY=<anahtar>  &&  python orchestrator.py\n"
         )
         _offline_demo()
         return

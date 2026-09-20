@@ -2,7 +2,7 @@ import logging
 import os
 
 from backend import config_manager
-from backend.groq_client import test_connection
+from backend.gemini_client import test_connection
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def save_api_key(api_key):
         reason = result.get("error", "unknown error")
         return {
             "success": False,
-            "error": f"Could not connect to Groq API. {reason}",
+            "error": f"Could not connect to the Google Gemini API. {reason}",
         }
 
     if not config_manager.save_api_key(api_key):
@@ -34,7 +34,7 @@ def save_api_key(api_key):
     config_manager.mark_gemini_configured()
     return {
         "success": True,
-        "message": "Groq API connected successfully.",
+        "message": "Google Gemini API connected successfully.",
         "state": config_manager.get_setup_state(),
     }
 

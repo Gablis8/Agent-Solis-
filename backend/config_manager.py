@@ -4,14 +4,10 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-GROQ_MODEL = "openai/gpt-oss-120b"
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-
 GEMINI_MODEL = "gemini-3.8-flash"
 
-PROVIDER_GROQ = "groq"
 PROVIDER_GEMINI = "gemini"
-DEFAULT_PROVIDER = PROVIDER_GROQ
+DEFAULT_PROVIDER = PROVIDER_GEMINI
 
 AUTONOMOUS_MODE_FULL = "full"
 AUTONOMOUS_MODE_SEMI = "semi"
@@ -58,15 +54,17 @@ def save_config(data):
 
 def save_api_key(api_key):
     config = load_config()
-    config["groq_api_key"] = api_key
-    config["groq_model"] = GROQ_MODEL
-    config["provider"] = PROVIDER_GROQ
+    config["gemini_api_key"] = api_key
+    config["gemini_model"] = GEMINI_MODEL
+    config["provider"] = PROVIDER_GEMINI
+    config.pop("groq_api_key", None)
+    config.pop("groq_model", None)
     return save_config(config)
 
 
 def get_api_key():
     config = load_config()
-    return config.get("groq_api_key", "")
+    return config.get("gemini_api_key", "")
 
 
 def get_gemini_api_key():
@@ -76,19 +74,12 @@ def get_gemini_api_key():
 
 def get_model():
     config = load_config()
-    if config.get("provider") == PROVIDER_GEMINI:
-        return config.get("gemini_model", GEMINI_MODEL)
-    return config.get("groq_model", GROQ_MODEL)
+    return config.get("gemini_model", GEMINI_MODEL)
 
 
 def get_provider():
     config = load_config()
     return config.get("provider", DEFAULT_PROVIDER)
-
-
-def get_groq_model():
-    config = load_config()
-    return config.get("groq_model", GROQ_MODEL)
 
 
 def is_gemini_configured():

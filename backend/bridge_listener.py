@@ -1,11 +1,11 @@
 """
-bridge_listener.py — AgentSpace OTONOM DÖNGÜ TETİKLEYİCİSİ (Groq <-> OpenCode köprüsü).
+bridge_listener.py — AgentSpace OTONOM DÖNGÜ TETİKLEYİCİSİ (Gemini <-> OpenCode köprüsü).
 
 Bu modül, AgentSpace'in asıl amacı olan "otonom kodlama" döngüsünü kapatır:
 
     ┌──────────────┐   prompt      ┌──────────────┐   yaz + Enter   ┌────────────────┐
     │  Orchestrator│──────────────►│  OpenCode    │─────────────────►│ OpenCode (yazıyor│
-    │  (orchestrator.py · Groq)    │  Bridge      │                  │ terminal #1)     │
+    │  (orchestrator.py · Gemini) │  Bridge      │                  │ terminal #1)     │
     │                              │ (bu modül)   │◄─────────────────│                  │
     │         ◄────────────────────│  sonuç dinle │   stdout/stderr  │        └─────────┘
     └──────────────┘   last_result └──────────────┘
@@ -184,7 +184,7 @@ def _pty_encode(text: str) -> str:
 
 
 class OpenCodeBridge:
-    """Groq Orchestrator ile OpenCode (terminal #1) arasindaki otomatik kopru.
+    """Gemini Orchestrator ile OpenCode (terminal #1) arasindaki otomatik kopru.
 
     Kullanim:
 
@@ -733,7 +733,7 @@ class OpenCodeBridge:
 
 
 # ---------------------------------------------------------------------------
-# Demo: GROQ_API_KEY veya gercek terminal gerektirmeyen uctan uca dongu testi.
+# Demo: GEMINI_API_KEY veya gercek terminal gerektirmeyen uctan uca dongu testi.
 # ---------------------------------------------------------------------------
 
 
@@ -758,7 +758,7 @@ class _SimpleStep:
 
 
 class _StubOrchestrator:
-    """Gercek Groq cagirmadan donguyu dogrulayan mini orkestrator."""
+    """Gercek Gemini cagirmadan donguyu dogrulayan mini orkestrator."""
 
     def __init__(self):
         self._completed = False

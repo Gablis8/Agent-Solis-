@@ -1,10 +1,10 @@
 """
 chat_service.py — AgentSpace'in Orta Panel (Chat) sohbet servisi.
 
-Bu modül, Groq (veya sağlayıcıya göre Gemini) ile haberleşen oturum bazlı
-(in-memory) sohbeti yönetir. AgentSpace'in mimarisinde Groq yüksek seviyeli
-hedefi analiz edip alt görev promptları üreten ORCHESTRATOR'dur; burada üretilen
-tekli `[AGENTSPACE_PROMPT] ... [/AGENTSPACE_PROMPT]` bloğu desktop/bridge.py
+Bu modül, Gemini ile haberleşen oturum bazlı (in-memory) sohbeti yönetir.
+AgentSpace'in mimarisinde Gemini yüksek seviyeli hedefi analiz edip alt görev
+promptları üreten ORCHESTRATOR'dur; burada üretilen tekli
+`[AGENTSPACE_PROMPT] ... [/AGENTSPACE_PROMPT]` bloğu desktop/bridge.py
 tarafından sol paneldeki OpenCode penceresine otomatik aktarılır.
 
 Hafıza (SESSION-ONLY MEMORY):
@@ -13,12 +13,12 @@ Hafıza (SESSION-ONLY MEMORY):
         1) ÇAPA (ANCHOR): Sistem talimatı + kullanıcının ana hedefi. Her istekte
            sabit olarak gönderilir, asla bellekten düşürülmez.
         2) KAYAR PENCERE (RECENT): kullanıcının son mesajları + en fazla son 3-4
-           adımın sonuçları. Eski ara mesajlar bellekten düşürülerek Groq'un
+           adımın sonuçları. Eski ara mesajlar bellekten düşürülerek Gemini'nin
            bağlam sınırı korunur.
 
-TEK PROMPT / İNSAN OLAYI (bkz. SYSTEM_PROMPT): Groq bir seferde yalnızca sıradaki
-alt görevin promptunu üretir; kullanıcı açıkça "devam et" / "BEĞENDİM" demeden
-ikinci bir prompt üretmez.
+TEK PROMPT / İNSAN OLAYI (bkz. SYSTEM_PROMPT): Gemini bir seferde yalnızca
+sıradaki alt görevin promptunu üretir; kullanıcı açıkça "devam et" / "BEĞENDİM"
+demeden ikinci bir prompt üretmez.
 """
 
 import re
@@ -44,9 +44,9 @@ _STEP_RESULT_LIMIT = 1500
 _STEP_RESULT_PREFIX = "[ADIM SONUCU]"
 _ANCHOR_HEADER = "ANA HEDEF"
 
-# "Devam / onay" ifadeleri: bunlar ana hedefi DEĞİŞTİRMEZ, sadece Groq'a sıradaki
-# alt görevi üretmesi için sinyal verir. Belirleme Türkçe/İngilizce başlangıç
-# anahtar sözcüklerine göre yapılır (küçük-büyük harf duyarsız).
+# "Devam / onay" ifadeleri: bunlar ana hedefi DEĞİŞTİRMEZ, sadece Gemini'ye
+# sıradaki alt görevi üretmesi için sinyal verir. Belirleme Türkçe/İngilizce
+# başlangıç anahtar sözcüklerine göre yapılır (küçük-büyük harf duyarsız).
 _CONTINUATION_PHRASES = (
     "devam",
     "devam et",
@@ -246,11 +246,11 @@ def _looks_like_new_goal(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Groq System Prompt (orchestrator kuralları)
+# Gemini System Prompt (orchestrator kuralları)
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT = (
-    "Sen AgentSpace'in akış planlayıcısısın (Groq Orchestrator). Kullanıcı bir "
+    "Sen AgentSpace'in akış planlayıcısısın (Gemini Orchestrator). Kullanıcı bir "
     "yazılım işi söyler; sen o işi yürütecek kodlama ajanına (OpenCode) verilecek "
     "tekil, teknik ve doğrudan çalıştırılabilir bir prompt üretirsin. Kendin kod "
     "yazmazsın; sadece OpenCode için talimat bestelersin.\n"
@@ -386,7 +386,7 @@ class ChatSession:
         # Aksi hâlde yorum/teşekkür vb.: çapa ve bellek korunur.
 
     def send_message(self, text):
-        """Kullanıcı mesajını (çapa + kayar pencere + yeni mesaj) Groq'a gönderir.
+        """Kullanıcı mesajını (çapa + kayar pencere + yeni mesaj) Gemini'ye gönderir.
 
         Mesaj niyeti `_apply_message_intent` ile sınıflandırılır:
         - Devam komutu / soru / active-proje mesajları çapayı ve adım sonuçlarını korur.
@@ -409,7 +409,7 @@ class ChatSession:
         return result
 
     def _build_request_messages(self):
-        """Groq'a gönderilecek mesaj listesi: [system kurallar] + [çapa] + [adım sonuçları] + [pencere].
+        """Gemini'ye gönderilecek mesaj listesi: [system kurallar] + [çapa] + [adım sonuçları] + [pencere].
 
         SYSTEM_PROMPT ayrı bir `system` rolü olarak gönderilir (provider tarafından
         ayristirilir); çapa + adım sonuçları + son mesajlar `user` iletileridir.

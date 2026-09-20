@@ -67,7 +67,7 @@ _TRAILING_NOISE_RE = re.compile(
 
 # BUG-2: TEK etiket blogunun icinde '→' ile art arda dizilmis IKINCİ GOREV
 # baslangiclarini tanir. Boyle durumlarda yalnizca ILK gorev iletilecek, diger
-# adimlar bir sonraki 'devam et' ile yeniden uretilecek (Groq planin sahibi).
+# adimlar bir sonraki 'devam et' ile yeniden uretilecek (Gemini planin sahibi).
 _ARROW_TASK_RE = re.compile(
     r"→[\s\*]{0,3}(?:"
     r"(?:\*\*)?\s*(?:ROLE|OBJECTIVE|CONTEXT)\s*[:.]"
@@ -124,7 +124,7 @@ def _extract_block(text: str):
 
     - Kapanis etiketi VARSA icerik iki etiket arasindadir (degismez, geriye
       donuk uyumlu).
-    - Kapanis etiketi YOKSA (Groq'un unuttugu durumlar -> BUG-1) acilis
+    - Kapanis etiketi YOKSA (Gemini'nin unuttugu durumlar -> BUG-1) acilis
       etiketinden SONRAKISI alinir; bu fallback YALNIZCA icerik yapisal bir
       gorev metnine benziyorsa gecerli sayilir (ROLE/OBJECTIVE/CONTEXT gibi
       basliklar iceriyor), siradan sohbet mesajlari yanlislikla "gorev" diye
@@ -229,7 +229,7 @@ def split_agent_prompt(text: str) -> tuple[str, Optional[str]]:
 def looks_like_untagged_task(text: str) -> bool:
     """Etiket olmadan gelen bir KODLAMA GOREVI metnini ayirt eder.
 
-    Groq zaman zaman [AGENTSPACE_PROMPT] etiketini unutup adimi duz yazi
+    Gemini zaman zaman [AGENTSPACE_PROMPT] etiketini unutup adimi duz yazi
     yazabilir (ordu: "ROLE:\n..." ile baslayan yapilandirilmis istek). Bu
     yardimci, boyle metinleri "tag-recovery" icin yakalar; siradan sohbet
     mesajlari (seyahaat/tesekkur) yanlis pozitif vermez.

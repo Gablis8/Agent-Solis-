@@ -11,7 +11,7 @@
 <body>
   <main class="app">
 
-    <!-- Setup: Groq API Key -->
+    <!-- Setup: Google Gemini API Key -->
     <section id="screen-setup" class="screen">
       <div class="setup-card">
         <div class="brand">
@@ -20,18 +20,18 @@
         </div>
 
         <div class="form-group">
-          <label class="field-label" for="api-key-input">Groq API Key</label>
+          <label class="field-label" for="api-key-input">Google Gemini API Key</label>
           <input
             id="api-key-input"
             class="field-input"
             type="password"
-            placeholder="Enter your Groq API key"
+            placeholder="Enter your Google Gemini API key"
             autocomplete="off"
             spellcheck="false"
           >
           <p id="setup-msg" class="form-error" hidden></p>
           <button id="save-continue-btn" class="btn btn-primary" type="button">Save &amp; Continue</button>
-          <p class="form-note">Your API key is stored locally on this computer. Model: openai/gpt-oss-120b via Groq.</p>
+          <p class="form-note">Your API key is stored locally on this computer. Model: gemini-3.8-flash (Google Gemini 3.8 Flash).</p>
         </div>
       </div>
     </section>
@@ -108,13 +108,13 @@
                 id="mode-full-btn"
                 class="mode-btn"
                 type="button"
-                title="Groq limitine takılınca bekleyip denemeye devam eder; promptlar arasında ~60sn mola verir. Gün boyu kesintisiz çalışır."
+                title="API limitine takılınca bekleyip denemeye devam eder; promptlar arasında ~60sn mola verir. Gün boyu kesintisiz çalışır."
               >TAM OTONOM</button>
               <button
                 id="mode-semi-btn"
                 class="mode-btn"
                 type="button"
-                title="Groq limitine takılırsa 30-60-60sn bekler (3 park); sürerse güvenle durur, sen devam edersin."
+                title="API limitine takılırsa 30-60-60sn bekler (3 park); sürerse güvenle durur, sen devam edersin."
               >YARI OTONOM</button>
             </div>
             <div id="review-idle">
