@@ -216,8 +216,10 @@ def _looks_like_new_goal(text):
         return False
     if tokens[0] in ("nasıl", "nasil", "hangi", "neden", "niye", "ne", "what", "how", "why", "kim"):
         return False
+    # ONEMLI: alt-dize degil TAM KELIME eslesmesi. Aksi halde "tesekkurler"
+    # icindeki "kur" gibi parcalar yanlislikla "gorev" sayilir.
     for v in _GOAL_VERBS:
-        if v in s:
+        if v in tokens:
             return True
     return False
 
@@ -287,7 +289,12 @@ def _groq_classify(text):
     ]
     try:
         res = groq_client.chat(
-            messages, json_mode=True, temperature=0.0, max_tokens=16, timeout=20
+            messages,
+            json_mode=True,
+            temperature=0.0,
+            max_tokens=128,
+            reasoning_effort="low",
+            timeout=20,
         )
     except Exception as e:
         logger.debug("Groq siniflandirma cagrisi basarisiz: %s", type(e).__name__)
@@ -466,6 +473,13 @@ def _self_test():
         if classify("hangi klasöre koyalım?") != "task":
             failures += 1
             print("[router] FAIL: belirsiz + Groq yok -> task olmali")
+
+        # 7b) Alt-dize tuzagi: "tesekkurler" icindeki "kur" gorev SAYILMAMALI.
+        #     Yerel kurallar (Groq kapali) bunu net casual -> "chat" yapmali.
+        for t in ("Tesekkurler!", "tesekkurler", "Teşekkürler!"):
+            if classify(t) != "chat":
+                failures += 1
+                print("[router] FAIL: casual alt-dize tuzagi -> chat olmali: %r" % t)
 
         # 8) Belirsiz + Groq var -> Groq siniflandiricisi devrede.
         groq_client.is_configured = lambda: True

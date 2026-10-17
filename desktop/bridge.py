@@ -100,6 +100,8 @@ class Bridge(QObject):
     # MEMORY FAZ 3: "Hatırladıklarım" paneli veri akışı (JSON) + eylem sonucu.
     memoryData = Signal(str)
     memoryActionResult = Signal(bool, str)
+    # G3: Groq bağlantı testi sonucu (başarı, mesaj).
+    groqTestResult = Signal(bool, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -146,6 +148,8 @@ class Bridge(QObject):
         self._tag_retries = 0         # etiketsiz adım yeniden-üretme sayacı
         self._anchor_tracked = ""     # sayaç sıfırlama için son çapa hedefi
         self._trace_seq = 0           # otonom izleme akışı adım sayacı
+        # G3: gözlemlenebilirlik — kaç istek Groq'tan, kaç istek Gemini'den geldi.
+        self._ai_stats = {"groq": 0, "gemini": 0}
 
     @Slot(result=str)
     def getState(self):
@@ -176,18 +180,32 @@ class Bridge(QObject):
 
     @Slot(result=str)
     def getApiKeys(self):
-        """Setup ekranina gidemeden API yonetimi icin: kayitli anahtarlar."""
+        """Setup ekranina gidemeden API yonetimi icin: kayitli anahtarlar + toggle."""
         try:
             return json.dumps(
                 {
                     "gemini": config_manager.get_gemini_api_keys(),
                     "groq": config_manager.get_groq_api_key(),
+                    "groq_routing": bool(config_manager.groq_routing_enabled()),
                 },
                 ensure_ascii=False,
             )
         except Exception as e:
             logger.warning("getApiKeys failed: %s", type(e).__name__)
-            return json.dumps({"gemini": [], "groq": ""}, ensure_ascii=False)
+            return json.dumps(
+                {"gemini": [], "groq": "", "groq_routing": True}, ensure_ascii=False
+            )
+
+    @Slot(result=str)
+    def getAiRoutingStats(self):
+        """G3: kac istek Groq, kac istek Gemini ile islendi (JSON, oturum ici)."""
+        try:
+            return json.dumps(
+                getattr(self, "_ai_stats", {"groq": 0, "gemini": 0}),
+                ensure_ascii=False,
+            )
+        except Exception:
+            return json.dumps({"groq": 0, "gemini": 0})
 
     @Slot(result=str)
     def switchProjectFolder(self):
@@ -271,6 +289,7 @@ class Bridge(QObject):
         self._tag_retries = 0
         self._anchor_tracked = ""
         self._trace_seq = 0
+        self._ai_stats = {"groq": 0, "gemini": 0}
         self.chat_session = self._new_chat_session()
         # 3) Terminali kapat; kopru durumunu temizle (stop_event dahil).
         self.terminals.stop_all()
@@ -340,6 +359,10 @@ class Bridge(QObject):
         if data.get("local_command"):
             self.chatResult.emit(True, text)
             return
+
+        # G3: yonlendirme sayaci — Gemini ile yanitlanan istek.
+        if data.get("provider") == "gemini":
+            self._bump_ai_stat("gemini")
 
         prompt = extract_agent_prompt(text)
 
@@ -425,13 +448,32 @@ class Bridge(QObject):
             self._trace("🚫 Kota beklemesi iptal edildi.", "warn")
         elif etype == "groq_route":
             if event.get("provider") == "groq":
+                stats = self._bump_ai_stat("groq")
+                suffix = (
+                    " · Groq %d / Gemini %d" % (stats["groq"], stats["gemini"])
+                    if stats
+                    else ""
+                )
                 self._trace(
-                    "🧭 Küçük istek → Groq (Gemini kotası korundu).", "ok"
+                    "🧭 Küçük istek → Groq (Gemini kotası korundu)%s." % suffix, "ok"
                 )
             elif event.get("provider") == "gemini-fallback":
                 self._trace(
                     "↩ Groq kullanılamadı → istek Gemini'ye düştü.", "info"
                 )
+
+    def _bump_ai_stat(self, provider):
+        """G3: yonlendirme sayacini artirir (yoksa olusturur). Sozluk/None doner."""
+        try:
+            stats = getattr(self, "_ai_stats", None)
+            if not isinstance(stats, dict):
+                stats = {"groq": 0, "gemini": 0}
+                self._ai_stats = stats
+            if provider in stats:
+                stats[provider] += 1
+            return stats
+        except Exception:
+            return None
 
     @Slot()
     def cancelWaiting(self):
@@ -887,7 +929,7 @@ class Bridge(QObject):
         self.terminals.stop_all()
     @Slot(str)
     def saveMultiApiKeys(self, payload):
-        """UST BAR API MODALI: 6 Gemini + 1 Groq anahtarini config'e kaydeder."""
+        """UST BAR API MODALI: 6 Gemini + 1 Groq anahtari + Groq toggle'i kaydeder."""
         try:
             data = json.loads(payload) if payload else {}
             gemini_keys = data.get("gemini") or []
@@ -896,10 +938,13 @@ class Bridge(QObject):
                 gemini_keys = [gemini_keys]
             gemini_keys = [str(k).strip() for k in gemini_keys if k and str(k).strip()]
             groq_key = str(groq_key).strip()
+            # G3: toggle verilmediyse (None) mevcut deger KORUNUR.
+            groq_routing = data.get("groq_routing")
+            groq_routing = None if groq_routing is None else bool(groq_routing)
             self._pool.start(
                 _Task(
                     service.save_multi_api_keys,
-                    (gemini_keys, groq_key),
+                    (gemini_keys, groq_key, groq_routing),
                     self,
                     "deliverMultiKeyResult",
                 )
@@ -919,6 +964,30 @@ class Bridge(QObject):
         if success:
             self._trace("API anahtarları güncellendi.", "ok")
         self.multiKeyResult.emit(success, message)
+
+    # ---------- G3: Groq baglanti testi ----------
+
+    @Slot(str)
+    def testGroqConnection(self, payload):
+        """Groq anahtarini dogrular (modal icindeki 'Groq'u test et' dugmesi)."""
+        try:
+            data = json.loads(payload) if payload else {}
+        except Exception:
+            data = {}
+        key = str(data.get("groq") or "").strip()
+        self._pool.start(
+            _Task(service.test_groq_connection, (key,), self, "deliverGroqTestResult")
+        )
+
+    @Slot(str)
+    def deliverGroqTestResult(self, payload):
+        try:
+            data = json.loads(payload)
+        except Exception:
+            data = {}
+        success = bool(data.get("success"))
+        message = data.get("message") or data.get("error") or ""
+        self.groqTestResult.emit(success, message)
 
     # ---------- MEMORY FAZ 3: "Hatırladıklarım" paneli ----------
 
@@ -1136,6 +1205,8 @@ def _self_test():
         def _trace(self, text, kind="info"):
             self.msgs.append((text, kind))
 
+        _bump_ai_stat = Bridge._bump_ai_stat
+
     cases = [
         ({"type": "switch", "from": 1, "to": 2, "reason": "quota"}, "kotada", "warn"),
         ({"type": "invalid", "index": 1}, "geçersiz", "err"),
@@ -1276,6 +1347,8 @@ def _self_test():
         def _trace(self, text, kind="info"):
             self.msgs.append((text, kind))
 
+        _bump_ai_stat = Bridge._bump_ai_stat
+
     cs = _ChatStub()
     Bridge.deliverChatResult(
         cs,
@@ -1315,6 +1388,29 @@ def _self_test():
     Bridge.deliverMemoryData(md, json.dumps({"query": "x", "memories": []}))
     payload = json.loads(md.memoryData.emits[-1][0])
     assert payload["op"] == "search", payload
+
+    # G3: Groq yonlendirme izi + sayac (kac Groq / kac Gemini).
+    g = _Stub()
+    Bridge._on_chat_event(g, {"type": "groq_route", "provider": "groq"})
+    assert len(g.msgs) == 1 and "Groq" in g.msgs[0][0] and g.msgs[0][1] == "ok", g.msgs
+    assert g.msgs[0][0].endswith("· Groq 1 / Gemini 0."), g.msgs
+    Bridge._on_chat_event(g, {"type": "groq_route", "provider": "groq"})
+    assert "Groq 2 / Gemini 0" in g.msgs[1][0], g.msgs
+    Bridge._on_chat_event(g, {"type": "groq_route", "provider": "gemini-fallback"})
+    assert "Gemini" in g.msgs[2][0] and g.msgs[2][1] == "info", g.msgs
+
+    # deliverChatResult: Gemini ile yanitlanan istek sayaci artirmali.
+    cs2 = _ChatStub()
+    cs2._last_chat_text = ""
+    Bridge.deliverChatResult(
+        cs2, json.dumps({"success": True, "text": "Merhaba!", "provider": "gemini"})
+    )
+    assert cs2._ai_stats["gemini"] == 1, getattr(cs2, "_ai_stats", None)
+
+    # getAiRoutingStats: JSON sayac paketi doner.
+    stats_obj = _Stub()
+    stats_obj._ai_stats = {"groq": 4, "gemini": 9}
+    assert json.loads(Bridge.getAiRoutingStats(stats_obj)) == {"groq": 4, "gemini": 9}
 
     print("[OK] bridge izleme olayları self-test geçti.")
 

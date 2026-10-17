@@ -190,6 +190,16 @@
             <span class="modal-section-hint">alt i&#351;ler i&#231;in &#8212; bo&#351; b&#305;rak&#305;l&#305;rsa mevcut korunur</span>
           </div>
           <input id="groq-key-input" class="field-input" type="password" placeholder="Groq API key" autocomplete="off" spellcheck="false">
+          <div class="modal-key-row modal-groq-tools">
+            <button id="groq-test-btn" class="btn btn-secondary modal-mini-btn" type="button">Groq'u test et</button>
+            <span id="groq-test-msg" class="modal-inline-msg" hidden></span>
+          </div>
+          <label class="modal-toggle-row" for="groq-routing-toggle">
+            <input id="groq-routing-toggle" class="modal-toggle-input" type="checkbox">
+            <span class="modal-toggle-label">K&#252;&#231;&#252;k i&#351;leri Groq'a y&#246;nlendir</span>
+            <span class="modal-section-hint">dam&#305;tma + sohbet &#8212; kapal&#305;ysa her &#351;ey Gemini'de &#231;al&#305;&#351;&#305;r</span>
+          </label>
+          <div id="groq-routing-stats" class="modal-section-hint modal-stats"></div>
 
           <p id="api-modal-msg" class="modal-msg" hidden></p>
 

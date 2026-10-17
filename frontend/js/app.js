@@ -46,6 +46,10 @@
     document.querySelectorAll(".gemini-key-input")
   );
   var groqKeyInput = document.getElementById("groq-key-input");
+  var groqRoutingToggle = document.getElementById("groq-routing-toggle");
+  var groqTestBtn = document.getElementById("groq-test-btn");
+  var groqTestMsg = document.getElementById("groq-test-msg");
+  var groqRoutingStats = document.getElementById("groq-routing-stats");
 
   var bracketedPaste = {};
   var lastPaste = {};
@@ -227,6 +231,68 @@
       if (groqKeyInput) {
         groqKeyInput.value = data.groq || "";
       }
+      if (groqRoutingToggle) {
+        groqRoutingToggle.checked = data.groq_routing !== false;
+      }
+    });
+  }
+
+  function setGroqTestMsg(text, kind) {
+    if (!groqTestMsg) {
+      return;
+    }
+    if (!text) {
+      groqTestMsg.hidden = true;
+      groqTestMsg.textContent = "";
+      groqTestMsg.className = "modal-inline-msg";
+      return;
+    }
+    groqTestMsg.textContent = text;
+    groqTestMsg.className =
+      "modal-inline-msg " + (kind === "error" ? "modal-error" : "modal-success");
+    groqTestMsg.hidden = false;
+  }
+
+  function testGroqConnection() {
+    if (!bridge || !groqTestBtn) {
+      return;
+    }
+    var key = groqKeyInput ? (groqKeyInput.value || "").trim() : "";
+    if (!key) {
+      setGroqTestMsg("Önce bir Groq anahtarı girin.", "error");
+      return;
+    }
+    groqTestBtn.disabled = true;
+    groqTestBtn.textContent = "Test ediliyor...";
+    setGroqTestMsg("", "");
+    bridge.testGroqConnection(JSON.stringify({ groq: key }));
+  }
+
+  function onGroqTestResult(success, message) {
+    if (groqTestBtn) {
+      groqTestBtn.disabled = false;
+      groqTestBtn.textContent = "Groq'u test et";
+    }
+    setGroqTestMsg(message || (success ? "Groq bağlantısı başarılı." : "Groq bağlantısı başarısız."), success ? "success" : "error");
+  }
+
+  function refreshRoutingStats() {
+    if (!groqRoutingStats || !bridge || !bridge.getAiRoutingStats) {
+      return;
+    }
+    bridge.getAiRoutingStats(function (json) {
+      var data = {};
+      try {
+        data = JSON.parse(json);
+      } catch (e) {
+        data = {};
+      }
+      groqRoutingStats.textContent =
+        "Bu oturumda: Groq " +
+        (data.groq || 0) +
+        " \u00b7 Gemini " +
+        (data.gemini || 0) +
+        " istek.";
     });
   }
 
@@ -235,7 +301,9 @@
       return;
     }
     setApiModalMsg("", "");
+    setGroqTestMsg("", "");
     prefillApiKeys();
+    refreshRoutingStats();
     apiModal.hidden = false;
     var first = geminiKeyInputs[0];
     if (first) {
@@ -249,6 +317,7 @@
     }
     apiModal.hidden = true;
     setApiModalMsg("", "");
+    setGroqTestMsg("", "");
   }
 
   function saveApiKeys() {
@@ -272,9 +341,11 @@
     apiModalSave.disabled = true;
     apiModalSave.textContent = "Kaydediliyor...";
     setApiModalMsg("", "");
-    bridge.saveMultiApiKeys(
-      JSON.stringify({ gemini: geminiKeys, groq: groqKey })
-    );
+    var payload = { gemini: geminiKeys, groq: groqKey };
+    if (groqRoutingToggle) {
+      payload.groq_routing = !!groqRoutingToggle.checked;
+    }
+    bridge.saveMultiApiKeys(JSON.stringify(payload));
   }
 
   function onMultiKeyResult(success, message) {
@@ -865,6 +936,14 @@
   if (apiModalSave) {
     apiModalSave.addEventListener("click", saveApiKeys);
   }
+  if (groqTestBtn) {
+    groqTestBtn.addEventListener("click", testGroqConnection);
+  }
+  if (groqKeyInput) {
+    groqKeyInput.addEventListener("input", function () {
+      setGroqTestMsg("", "");
+    });
+  }
   if (apiModal) {
     apiModal.addEventListener("click", function (ev) {
       if (ev.target === apiModal) {
@@ -949,6 +1028,7 @@
     window.agentTerms = terminals;
     bridge.apiKeyResult.connect(onApiKeyResult);
     bridge.multiKeyResult.connect(onMultiKeyResult);
+    bridge.groqTestResult.connect(onGroqTestResult);
     bridge.terminalData.connect(onTerminalData);
     bridge.chatResult.connect(onChatResult);
     bridge.reviewApproveResult.connect(onReviewApprove);

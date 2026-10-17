@@ -261,6 +261,69 @@ body {
   justify-content: flex-end;
 }
 
+/* G3: Groq yönlendirme toggle'ı + "Groq'u test et" mini düğmesi */
+
+.modal-groq-tools {
+  margin-top: 10px;
+  gap: 10px;
+}
+
+.modal-mini-btn {
+  width: auto;
+  margin-top: 0;
+  padding: 6px 12px;
+  font-size: 12px;
+  flex: 0 0 auto;
+}
+
+.modal-inline-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-inline-msg.modal-error {
+  color: var(--danger);
+}
+
+.modal-inline-msg.modal-success {
+  color: var(--success);
+}
+
+.modal-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.modal-toggle-input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.modal-toggle-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.modal-stats {
+  display: block;
+  margin-top: 6px;
+}
+
 
 /* ---------- Setup card ---------- */
 
