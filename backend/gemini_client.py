@@ -24,6 +24,9 @@ _ROLE_USER = "user"
 _RETRYABLE_CODES = {500, 502, 503}
 _MAX_ATTEMPTS = 2
 _RETRY_DELAYS = (1.5,)
+# Bos yanit (bos metin) kurtarmasinin AZAMI TEKRAR SINIRI (F4): tum anahtarlar
+# bos donerse uygulama sonsuz dongude kalmamali.
+_EMPTY_RECOVERY_LIMIT = 3
 
 # Kota bekleme dilimi (sn): bekleme kesik kesik yapilir, her dilimde iptal
 # kontrolu calisir (uygulama kapanisi / proje degisimi en gec ~1 sn sonra aninda).
@@ -97,28 +100,83 @@ def _statuses(attempts):
     return [attempt.get("status") for attempt in attempts]
 
 
-def _generate_with_retry(client, model, contents, system_instruction=None):
+def _build_generate_config(system_instruction=None, include_thinking=True, max_output_tokens=None):
+    """`generate_content` için `GenerateContentConfig` üretir (F2).
+
+    - `system_instruction`: varsa eklenir (Gemini rol listesinde `system` yoktur).
+    - `max_output_tokens`: büyük çıktının kesilmemesi için yüksek tavan.
+    - `thinking_config`: düşünme token bütçesi (varsayılan 0 = KAPALI). Düşünme
+      token'ları çıktı bütçesini yiyip **boş yanıt** üretebildiği için kapatılır.
+
+    `include_thinking=False` -> ThinkingConfig EKLENMEZ (model ThinkingConfig'i
+    desteklemiyorsa güvenli geri dönüş için).
+    """
+    from google.genai import types
+
+    kwargs = {
+        "max_output_tokens": int(max_output_tokens or config_manager.get_max_output_tokens())
+    }
+    if system_instruction:
+        kwargs["system_instruction"] = system_instruction
+    if include_thinking:
+        kwargs["thinking_config"] = types.ThinkingConfig(
+            thinking_budget=config_manager.gemini_thinking_budget()
+        )
+    return types.GenerateContentConfig(**kwargs)
+
+
+def _is_thinking_unsupported(exc):
+    """Model `ThinkingConfig`'i desteklemiyorsa True (güvenli geri dönüş tetikler)."""
+    code = getattr(exc, "code", None)
+    text = (str(exc) + " " + str(getattr(exc, "details", "") or "")).lower()
+    if "thinking" not in text:
+        return False
+    if code in (400, 422):
+        return True
+    for needle in (
+        "not supported",
+        "unsupported",
+        "unknown field",
+        "unexpected",
+        "cannot find field",
+        "invalid json payload",
+    ):
+        if needle in text:
+            return True
+    return False
+
+
+def _generate_with_retry(client, model, contents, system_instruction=None, max_output_tokens=None):
     """Call generate_content, retrying only transient 5xx errors once.
 
     Every SDK call below maps to exactly one HTTP request (the SDK is
     configured with no automatic retry). The returned dict carries an
     attempt log so the number of requests per user message is observable
     without ever logging the API key.
+
+    F2: her çağrıya `max_output_tokens` + `thinking_config` uygulanır. Model
+    ThinkingConfig'i desteklemiyorsa ayar OLMADAN bir kez daha denenir (akış
+    kırılmaz).
     """
     last_error = None
     attempts = []
+    include_thinking = True
     for attempt in range(1, _MAX_ATTEMPTS + 1):
-        if last_error is not None:
-            delay = _RETRY_DELAYS[attempt - 2]
+        if last_error is not None and _is_retryable(last_error):
+            delay = _RETRY_DELAYS[min(attempt - 2, len(_RETRY_DELAYS) - 1)]
             logger.info("Gemini 5xx error (%s), retrying in %.1fs", _redact(last_error), delay)
             time.sleep(delay)
         try:
             kwargs = {}
-            if system_instruction:
-                from google.genai import types
-
-                kwargs["config"] = types.GenerateContentConfig(
-                    system_instruction=system_instruction
+            try:
+                kwargs["config"] = _build_generate_config(
+                    system_instruction,
+                    include_thinking=include_thinking,
+                    max_output_tokens=max_output_tokens,
+                )
+            except Exception:
+                logger.debug(
+                    "GenerateContentConfig oluşturulamadı; ayarsız deneniyor", exc_info=True
                 )
             response = client.models.generate_content(
                 model=model, contents=contents, **kwargs
@@ -133,6 +191,10 @@ def _generate_with_retry(client, model, contents, system_instruction=None):
                     "type": type(exc).__name__,
                 }
             )
+            if include_thinking and _is_thinking_unsupported(exc):
+                # Model ThinkingConfig'i desteklemiyor: ayarsız tekrar dene.
+                include_thinking = False
+                continue
             if not _is_retryable(exc):
                 break
     return {"ok": False, "error": last_error, "attempts": attempts}
@@ -161,6 +223,102 @@ def _build_contents(messages):
     return contents, "\n\n".join(system_parts)
 
 
+_FINISH_REASON_MAP = {
+    "STOP": "stop",
+    "MAX_TOKENS": "max_tokens",
+    "SAFETY": "safety",
+    "RECITATION": "recitation",
+    "BLOCKLIST": "safety",
+    "PROHIBITED_CONTENT": "safety",
+    "SPII": "safety",
+    "IMAGE_SAFETY": "safety",
+    "MALFORMED_FUNCTION_CALL": "other",
+    "OTHER": "other",
+}
+
+
+def _extract_text(response):
+    """Yanıttan metni GÜVENLE çıkarır (F3).
+
+    `response.text` erişimcisi metin parçası yoksa None dönebilir veya istisna
+    atabilir (güvenlik filtresi / yalnız-düşünme yanıtı). Bu yüzden önce `.text`
+    denenir; olmazsa `candidates[*].content.parts[*].text` elle toplanır.
+    """
+    if response is None:
+        return ""
+    try:
+        text = response.text
+        if text:
+            return text
+    except Exception:
+        logger.debug("response.text okunamadı; parts taranıyor", exc_info=True)
+    try:
+        chunks = []
+        for cand in getattr(response, "candidates", None) or []:
+            content = getattr(cand, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                piece = getattr(part, "text", None)
+                if piece:
+                    chunks.append(piece)
+        return "".join(chunks)
+    except Exception:
+        return ""
+
+
+def _finish_reason(response):
+    """Yanıtın bitiş nedenini normalize eder (F3).
+
+    Döner: "stop" | "max_tokens" | "safety" | "recitation" | "other" | "unknown".
+    Birden çok aday varsa İLK aday baz alınır.
+    """
+    if response is None:
+        return "unknown"
+    try:
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            return "unknown"
+        raw = getattr(candidates[0], "finish_reason", None)
+    except Exception:
+        return "unknown"
+    if raw is None:
+        return "unknown"
+    name = getattr(raw, "name", None) or str(raw)
+    name = str(name).strip().upper()
+    if not name or name.endswith("FINISH_REASON_UNSPECIFIED"):
+        return "unknown"
+    if name in _FINISH_REASON_MAP:
+        return _FINISH_REASON_MAP[name]
+    short = name.split(".")[-1]
+    return _FINISH_REASON_MAP.get(short, "other")
+
+
+def _classify_empty(finish_reason):
+    """Boş yanıtın nedenini sınıflar (F3).
+
+    Döner: "max_tokens" | "safety" | "recitation" | "empty".
+    """
+    if finish_reason == "max_tokens":
+        return "max_tokens"
+    if finish_reason in ("safety", "recitation"):
+        return finish_reason
+    return "empty"
+
+
+def _bigger_output_budget(base):
+    """MAX_TOKENS boş yanıt kurtarması için daha büyük çıktı bütçesi (F4).
+
+    Taban değer ikiye katlanır; 262144 üst sınırı aşmaz. Taban geçersizse
+    config varsayılına düşer.
+    """
+    try:
+        base = int(base)
+    except (TypeError, ValueError):
+        base = 0
+    if base <= 0:
+        base = config_manager.MAX_OUTPUT_TOKENS_DEFAULT
+    return min(base * 2, 262144)
+
+
 def test_connection(api_key, model=None):
     if not api_key or not api_key.strip():
         return {"success": False, "error": "API key is empty"}
@@ -178,7 +336,7 @@ def test_connection(api_key, model=None):
         if not call["ok"]:
             raise call["error"]
         response = call["response"]
-        if response is None or not response.text:
+        if not _extract_text(response):
             return {"success": False, "error": "Empty response from Gemini API"}
         return {
             "success": True,
@@ -298,6 +456,7 @@ def generate_chat_response(messages, model=None, on_wait=None, on_event=None, cr
     last_index = 0          # son DENENEN anahtar sirasi (trace "A -> B")
     pending_reason = None   # "quota" | "invalid" (gecis trace'i icin)
     was_waiting = False     # bekleme sonrasi "devam edildi" trace'i icin
+    empty_attempts = 0      # BOŞ YANIT kurtarma denemesi (F4; sinirli — sonsuz dongu yok)
 
     while True:
         if _cancel_token() != token:
@@ -392,19 +551,95 @@ def generate_chat_response(messages, model=None, on_wait=None, on_event=None, cr
                 }
             pool.mark_ok(key)
             response = call["response"]
+            text = _extract_text(response)
+            finish = _finish_reason(response)
             logger.info(
                 "Gemini chat request for %d message(s) took %d request(s): %s "
-                "(key #%d, switches=%d, waited=%ds)",
+                "(key #%d, switches=%d, waited=%ds, finish=%s, text_len=%d)",
                 len(contents),
                 len(attempts_all),
                 _statuses(attempts_all),
                 key_index,
                 switch_count,
                 int(waited),
+                finish,
+                len(text),
             )
-            if response is None or not response.text:
-                return {**base, "success": False, "error": "Gemini returned an empty response."}
-            return {**base, "success": True, "text": response.text}
+            if text:
+                return {
+                    **base,
+                    "success": True,
+                    "text": text,
+                    "reason": "ok",
+                    "finish_reason": finish,
+                }
+
+            # ---- BOŞ YANIT KURTARMA (F4) ----
+            # Eski davranış: burada anında hata donerdi (anahtar DEGISMEZDI).
+            # Artik: sinirli sayida siradaki anahtara GECILIR; MAX_TOKENS'ta once
+            # AYNI anahtarla daha buyuk cikti butcesi denenir. Anahtar asla
+            # kota/gecersiz SAYILMAZ.
+            empty_reason = _classify_empty(finish)
+            empty_attempts += 1
+            logger.info(
+                "Gemini empty response (finish=%s, key #%d, reason=%s, recovery %d/%d).",
+                finish,
+                key_index,
+                empty_reason,
+                empty_attempts,
+                _EMPTY_RECOVERY_LIMIT,
+            )
+            if empty_attempts > _EMPTY_RECOVERY_LIMIT:
+                # Tum anahtarlar bos dondu: kilitlenmeden net hata don.
+                return {
+                    **base,
+                    "success": False,
+                    "reason": empty_reason,
+                    "finish_reason": finish,
+                    "error": "Gemini returned an empty response.",
+                }
+
+            if empty_reason == "max_tokens":
+                # MAX_TOKENS -> AYNI anahtari daha buyuk cikti butcesiyle dene.
+                boosted = _bigger_output_budget(config_manager.get_max_output_tokens())
+                try:
+                    retry_call = _generate_with_retry(
+                        _make_client(key),
+                        effective_model,
+                        contents,
+                        system_instruction=system_instruction,
+                        max_output_tokens=boosted,
+                    )
+                except Exception as exc:
+                    retry_call = None
+                    last_err = exc
+                if retry_call is not None:
+                    attempts_all.extend(retry_call.get("attempts", []))
+                base = _base_fields(switch_count, waited, key_index, attempts_all)
+                if retry_call is not None and retry_call.get("ok"):
+                    retry_response = retry_call["response"]
+                    retry_text = _extract_text(retry_response)
+                    if retry_text:
+                        pool.mark_ok(key)
+                        logger.info(
+                            "Gemini MAX_TOKENS recovered with bigger budget "
+                            "(key #%d, budget=%d).",
+                            key_index,
+                            boosted,
+                        )
+                        return {
+                            **base,
+                            "success": True,
+                            "text": retry_text,
+                            "reason": "ok",
+                            "finish_reason": _finish_reason(retry_response),
+                        }
+                # Hala bos -> asagidaki siradaki-anahtar gecisine gec.
+
+            # Bos yanitta anahtar KOTA/GECSIZ SAYILMAZ; sadece siradakine gec.
+            switch_count += 1
+            pending_reason = "empty"
+            continue
 
         # ---- Hata siniflandirma ----
         last_err = (call or {}).get("error") or last_err
@@ -560,6 +795,47 @@ class _FakeAPIError(Exception):
         super().__init__(details or "error")
         self.code = code
         self.details = details
+
+
+class _FakePart:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeContent:
+    def __init__(self, parts):
+        self.parts = parts
+
+
+class _FakeCandidate:
+    def __init__(self, finish_reason, parts=None):
+        self.finish_reason = finish_reason
+        self.content = _FakeContent(parts or [])
+
+
+class _FakeEnum:
+    """SDK finish_reason enum'unu taklit eder (`.name` ozelligi)."""
+
+    def __init__(self, name):
+        self.name = name
+
+
+class _FakeRichResponse:
+    """finish_reason + candidates iceren yanit taklidi (F3 testleri icin).
+
+    `.text` erisimi ya bos metin doner ya da istisna firlatir (parcacik yoksa).
+    """
+
+    def __init__(self, text=None, candidates=None, raise_text=False):
+        self._text = text
+        self.candidates = candidates or []
+        self._raise = raise_text
+
+    @property
+    def text(self):
+        if self._raise:
+            raise ValueError("The `response.text` quick accessor requires the response to contain the first part or no parts.")
+        return self._text
 
 
 def _self_test():
@@ -793,6 +1069,237 @@ def _self_test():
         print("[OK] 12) embed_text: anahtar yok / bos metin -> skipped")
         cm.get_gemini_api_keys = lambda: list(plan.keys())
         cm.get_gemini_api_key = lambda: (list(plan.keys()) or [""])[0]
+
+        # --- 13) F2: max_output_tokens + thinking_config cagriya uygulaniyor ---
+        orig_factory = globals()["_make_client"]
+        captured = []
+
+        class _RecM:
+            def generate_content(self, model=None, contents=None, **kw):
+                captured.append(kw.get("config"))
+                return _FakeResponse("tamam")
+
+        class _RecC:
+            models = _RecM()
+
+        o_budget, o_think = cm.get_max_output_tokens, cm.gemini_thinking_budget
+        cm.get_max_output_tokens = lambda: 4096
+        cm.gemini_thinking_budget = lambda: 0
+        cm.get_gemini_api_keys = lambda: [K1]
+        cm.get_gemini_api_key = lambda: K1
+        globals()["_make_client"] = lambda api_key: _RecC()
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        try:
+            msgs_sys = [
+                {"role": "system", "content": "KURAL"},
+                {"role": "user", "content": "merhaba"},
+            ]
+            r = generate_chat_response(msgs_sys)
+            assert r["success"] is True, r
+            assert captured and captured[0] is not None, "config gonderilmeli"
+            cfg = captured[0]
+            assert getattr(cfg, "max_output_tokens", None) == 4096, cfg
+            tc = getattr(cfg, "thinking_config", None)
+            assert tc is not None and getattr(tc, "thinking_budget", None) == 0, tc
+            assert getattr(cfg, "system_instruction", None), "system_instruction kaybolmamali"
+            print("[OK] 13) F2: max_output_tokens + thinking_config cagriya uygulaniyor")
+        finally:
+            cm.get_max_output_tokens = o_budget
+            cm.gemini_thinking_budget = o_think
+            globals()["_make_client"] = orig_factory
+
+        # --- 14) F2: ThinkingConfig desteklenmezse AYARSIZ tekrar dener ---
+        calls = {"n": 0, "configs": []}
+
+        class _UnsupM:
+            def generate_content(self, model=None, contents=None, **kw):
+                calls["n"] += 1
+                calls["configs"].append(kw.get("config"))
+                cfg = kw.get("config")
+                if cfg is not None and getattr(cfg, "thinking_config", None) is not None:
+                    raise _FakeAPIError(
+                        400, "Invalid JSON payload: Unknown name 'thinking_config'"
+                    )
+                return _FakeResponse("ayarsiz basarili")
+
+        class _UnsupC:
+            models = _UnsupM()
+
+        cm.get_gemini_api_keys = lambda: [K1]
+        cm.get_gemini_api_key = lambda: K1
+        globals()["_make_client"] = lambda api_key: _UnsupC()
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        try:
+            r = generate_chat_response(msgs)
+            assert r["success"] is True, r
+            assert calls["n"] >= 2, calls
+            first_cfg = calls["configs"][0]
+            last_cfg = calls["configs"][-1]
+            assert first_cfg is not None and getattr(first_cfg, "thinking_config", None) is not None, first_cfg
+            assert last_cfg is not None and getattr(last_cfg, "thinking_config", None) is None, last_cfg
+            print("[OK] 14) F2: thinking desteklenmezse ayarsiz tekrar dener (guvenli geri donus)")
+        finally:
+            globals()["_make_client"] = orig_factory
+
+        # --- 15) F3: guvenli metin cikarma + finish_reason + bos yanit sinifi ---
+        assert _extract_text(None) == ""
+        assert _extract_text(_FakeRichResponse(text="abc")) == "abc"
+        # .text istisna atarsa parts'tan toplanir (F3: korumasiz erisim YOK)
+        r_raise = _FakeRichResponse(
+            raise_text=True,
+            candidates=[_FakeCandidate("STOP", [_FakePart("bir"), _FakePart("iki")])],
+        )
+        assert _extract_text(r_raise) == "biriki", _extract_text(r_raise)
+        assert _extract_text(_FakeRichResponse(raise_text=True, candidates=[_FakeCandidate("SAFETY", [])])) == ""
+        # finish_reason normalizasyonu (str + enum + on ekli)
+        assert _finish_reason(_FakeRichResponse(candidates=[_FakeCandidate("STOP")])) == "stop"
+        assert _finish_reason(_FakeRichResponse(candidates=[_FakeCandidate("MAX_TOKENS")])) == "max_tokens"
+        assert _finish_reason(_FakeRichResponse(candidates=[_FakeCandidate("SAFETY")])) == "safety"
+        assert _finish_reason(_FakeRichResponse(candidates=[_FakeCandidate(_FakeEnum("RECITATION"))])) == "recitation"
+        assert _finish_reason(_FakeRichResponse(candidates=[_FakeCandidate("FinishReason.MAX_TOKENS")])) == "max_tokens"
+        assert _finish_reason(_FakeRichResponse()) == "unknown"
+        assert _finish_reason(None) == "unknown"
+        # bos yanit siniflandirmasi
+        assert _classify_empty("max_tokens") == "max_tokens"
+        assert _classify_empty("safety") == "safety"
+        assert _classify_empty("recitation") == "recitation"
+        assert _classify_empty("stop") == "empty"
+        print("[OK] 15) F3: _extract_text + _finish_reason + _classify_empty")
+
+        # --- 16) F3: bos yanitta reason ALANI (anahtar gecisi YOK — F4'te gelecek) ---
+        class _EmptyM:
+            def __init__(self, finish):
+                self._finish = finish
+
+            def generate_content(self, model=None, contents=None, **kw):
+                return _FakeRichResponse(text="", candidates=[_FakeCandidate(self._finish)])
+
+        class _EmptyC:
+            def __init__(self, finish):
+                self.models = _EmptyM(finish)
+
+        cm.get_gemini_api_keys = lambda: [K1]
+        cm.get_gemini_api_key = lambda: K1
+        globals()["_make_client"] = lambda api_key: _EmptyC("MAX_TOKENS")
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        r = generate_chat_response(msgs)
+        assert r["success"] is False and r.get("reason") == "max_tokens", r
+        assert r.get("finish_reason") == "max_tokens", r
+
+        globals()["_make_client"] = lambda api_key: _EmptyC("SAFETY")
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        r = generate_chat_response(msgs)
+        assert r["success"] is False and r.get("reason") == "safety", r
+
+        globals()["_make_client"] = lambda api_key: _EmptyC("STOP")
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        r = generate_chat_response(msgs)
+        assert r["success"] is False and r.get("reason") == "empty", r
+        globals()["_make_client"] = orig_factory
+        print("[OK] 16) F3: bos yanit reason ALANI (max_tokens/safety/empty siniflandirmasi)")
+
+        # --- 17) F4: bos yanit -> ANAHTAR DEGISTIRME (kota/invalid isaretleme YOK) ---
+        class _CondM:
+            """bos_finish verilirse bos yanit, verilmezse metin ureten sahte istemci."""
+
+            def __init__(self, bos_finish, text_value):
+                self._bos_finish = bos_finish
+                self._text = text_value
+
+            def generate_content(self, model=None, contents=None, **kw):
+                if self._bos_finish:
+                    return _FakeRichResponse(text="", candidates=[_FakeCandidate(self._bos_finish)])
+                return _FakeResponse(self._text)
+
+        class _CondC:
+            def __init__(self, bos_finish, text_value):
+                self.models = _CondM(bos_finish, text_value)
+
+        def two_keys_factory(api_key):
+            if api_key == K1:
+                return _CondC("SAFETY", None)      # bos (filtre)
+            return _CondC(None, "k2 metni")        # ikinci anahtar basarili
+
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        events.clear()
+        cm.get_gemini_api_keys = lambda: [K1, K2]
+        cm.get_gemini_api_key = lambda: K1
+        globals()["_make_client"] = two_keys_factory
+        r = generate_chat_response(msgs, on_event=on_event)
+        assert r["success"] is True, r
+        assert r.get("text") == "k2 metni", r
+        assert r.get("switch_count", 0) >= 1, r
+        kinds = [e["type"] for e in events]
+        assert "switch" in kinds, events
+        sw = [e for e in events if e["type"] == "switch"][0]
+        assert sw.get("reason") == "empty", sw
+        assert K1 not in kp.get_pool()._invalid, "bos yanit INVALID YAPMAMALI"
+        with kp.get_pool()._lock:
+            assert K1 not in kp.get_pool()._cooldown_until, "bos yanit COOLDOWN KOYMAMALI"
+        globals()["_make_client"] = orig_factory
+        print("[OK] 17) F4: bos yanit -> siradaki anahtar -> basari (+bos switch olayi; kota/invalid ISARETLEME YOK)")
+
+        # --- 18) F4: MAX_TOKENS -> AYNI anahtar + BUYUK butce ile kurtarma ---
+        boost_calls = []
+
+        class _BoostM:
+            def generate_content(self, model=None, contents=None, **kw):
+                cfg = kw.get("config")
+                budget = getattr(cfg, "max_output_tokens", None) if cfg is not None else None
+                boost_calls.append(budget)
+                if budget and budget > cm.get_max_output_tokens():
+                    return _FakeRichResponse(
+                        text="buyuk butceyle cevap",
+                        candidates=[_FakeCandidate("STOP")],
+                    )
+                return _FakeRichResponse(text="", candidates=[_FakeCandidate("MAX_TOKENS")])
+
+        class _BoostC:
+            models = _BoostM()
+
+        o_budget = cm.get_max_output_tokens
+        cm.get_max_output_tokens = lambda: 4096
+        cm.get_gemini_api_keys = lambda: [K1]
+        cm.get_gemini_api_key = lambda: K1
+        globals()["_make_client"] = lambda api_key: _BoostC()
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        try:
+            r = generate_chat_response(msgs)
+            assert r["success"] is True, r
+            assert r.get("text") == "buyuk butceyle cevap", r
+            assert r.get("reason") == "ok" and r.get("finish_reason") == "stop", r
+            assert boost_calls and boost_calls[0] == 4096, boost_calls
+            assert boost_calls[-1] > 4096, boost_calls
+            print("[OK] 18) F4: MAX_TOKENS -> ayni anahtar + buyuk butce ile kurtarma")
+        finally:
+            cm.get_max_output_tokens = o_budget
+            globals()["_make_client"] = orig_factory
+
+        # --- 19) F4: TUM anahtarlarda bos -> SINIRLI deneme (kilitlenme YOK) ---
+        call_count = {"n": 0}
+
+        class _AlwaysEmptyM:
+            def generate_content(self, model=None, contents=None, **kw):
+                call_count["n"] += 1
+                if call_count["n"] > 40:
+                    raise AssertionError("SONSUZ DONGU: cagri sayisi asti")
+                return _FakeRichResponse(text="", candidates=[_FakeCandidate("SAFETY")])
+
+        class _AlwaysEmptyC:
+            models = _AlwaysEmptyM()
+
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        cm.get_gemini_api_keys = lambda: [K1, K2]
+        cm.get_gemini_api_key = lambda: K1
+        globals()["_make_client"] = lambda api_key: _AlwaysEmptyC()
+        t0 = time.time()
+        r = generate_chat_response(msgs)
+        assert r["success"] is False, r
+        assert r.get("reason") == "safety", r
+        assert call_count["n"] <= 40, call_count
+        assert time.time() - t0 < 10, "kurtarma KILITLENMEMELI"
+        globals()["_make_client"] = orig_factory
+        print("[OK] 19) F4: tumu bos -> SINIRLI deneme (kilitlenme/sonsuz dongu YOK)")
 
     finally:
         cm.get_gemini_api_keys = orig[0]

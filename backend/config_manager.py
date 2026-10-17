@@ -309,3 +309,176 @@ def memory_prune_days():
     except (TypeError, ValueError):
         days = 30
     return max(1, days)
+
+
+# --- Gemini çıktı / düşünme / yedek model (BOŞ YANIT düzeltmesi — F1) ---------
+
+# Büyük isteklerde çıktının kesilmemesi için yüksek tavan.
+MAX_OUTPUT_TOKENS_DEFAULT = 65536
+# Düşünme (thinking) token bütçesi. 0 = KAPALI (boş yanıt riskini bitirir).
+GEMINI_THINKING_BUDGET_DEFAULT = 0
+# Birincil model yetmezse sırayla denenecek yedek modeller.
+FALLBACK_MODELS_DEFAULT = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
+# Boş yanıt / geçici hata için azami yeniden deneme sayısı.
+GEMINI_RETRY_MAX_DEFAULT = 2
+
+
+def get_max_output_tokens():
+    """Gemini çıktı token tavanı (BOŞ YANIT düzeltmesi; varsayılan: yüksek tavan)."""
+    config = load_config()
+    try:
+        value = int(config.get("gemini_max_output_tokens", MAX_OUTPUT_TOKENS_DEFAULT))
+    except (TypeError, ValueError):
+        value = MAX_OUTPUT_TOKENS_DEFAULT
+    return value if value > 0 else MAX_OUTPUT_TOKENS_DEFAULT
+
+
+def set_max_output_tokens(value):
+    config = load_config()
+    try:
+        config["gemini_max_output_tokens"] = max(1, int(value))
+    except (TypeError, ValueError):
+        return False
+    return save_config(config)
+
+
+def gemini_thinking_budget():
+    """Düşünme token bütçesi. 0 = KAPALI (varsayılan; boş yanıt riskini azaltır)."""
+    config = load_config()
+    try:
+        value = int(config.get("gemini_thinking_budget", GEMINI_THINKING_BUDGET_DEFAULT))
+    except (TypeError, ValueError):
+        value = GEMINI_THINKING_BUDGET_DEFAULT
+    return max(0, value)
+
+
+def set_gemini_thinking_budget(value):
+    config = load_config()
+    try:
+        config["gemini_thinking_budget"] = max(0, int(value))
+    except (TypeError, ValueError):
+        return False
+    return save_config(config)
+
+
+def get_fallback_models():
+    """Birincil model başarısız/boş dönerse sırayla denenecek yedek model listesi."""
+    config = load_config()
+    models = config.get("gemini_fallback_models")
+    if isinstance(models, list):
+        cleaned = []
+        for m in models:
+            ms = str(m or "").strip()
+            if ms and ms not in cleaned:
+                cleaned.append(ms)
+        if cleaned:
+            return cleaned
+    return list(FALLBACK_MODELS_DEFAULT)
+
+
+def set_fallback_models(models):
+    config = load_config()
+    cleaned = []
+    for m in models or []:
+        ms = str(m or "").strip()
+        if ms and ms not in cleaned:
+            cleaned.append(ms)
+    config["gemini_fallback_models"] = cleaned
+    return save_config(config)
+
+
+def get_gemini_retry_max():
+    """Boş yanıt / geçici hata için azami yeniden deneme sayısı (en az 1)."""
+    config = load_config()
+    try:
+        value = int(config.get("gemini_retry_max", GEMINI_RETRY_MAX_DEFAULT))
+    except (TypeError, ValueError):
+        value = GEMINI_RETRY_MAX_DEFAULT
+    return max(1, value)
+
+
+def set_gemini_retry_max(value):
+    config = load_config()
+    try:
+        config["gemini_retry_max"] = max(1, int(value))
+    except (TypeError, ValueError):
+        return False
+    return save_config(config)
+
+
+# ---------------------------------------------------------------------------
+# Offline test (gerçek config'e DOKUNMAZ; geçici dizine patch'ler)
+# ---------------------------------------------------------------------------
+
+def _self_test():
+    import shutil
+    import tempfile
+
+    global APP_DATA_DIR, CONFIG_FILE
+    orig_dir, orig_file = APP_DATA_DIR, CONFIG_FILE
+    tmp = tempfile.mkdtemp(prefix="agentspace_cfg_test_")
+    failures = 0
+
+    def check(label, got, expected):
+        nonlocal failures
+        if got != expected:
+            failures += 1
+            print(f"[cfg] FAIL: {label} -> {got!r} (beklenen {expected!r})")
+
+    try:
+        APP_DATA_DIR = tmp
+        CONFIG_FILE = os.path.join(tmp, "config.json")
+
+        # 1) Config boşken varsayılanlar.
+        check("max_output_tokens varsayılan", get_max_output_tokens(), MAX_OUTPUT_TOKENS_DEFAULT)
+        check("thinking_budget varsayılan", gemini_thinking_budget(), GEMINI_THINKING_BUDGET_DEFAULT)
+        check("fallback_models varsayılan", get_fallback_models(), list(FALLBACK_MODELS_DEFAULT))
+        check("retry_max varsayılan", get_gemini_retry_max(), GEMINI_RETRY_MAX_DEFAULT)
+        check("thinking_budget 0 (kapalı)", gemini_thinking_budget(), 0)
+
+        # 2) Yaz/oku round-trip.
+        assert set_max_output_tokens(12345), "set_max_output_tokens yazamadı"
+        check("max_output_tokens round-trip", get_max_output_tokens(), 12345)
+        assert set_gemini_thinking_budget(512), "set_gemini_thinking_budget yazamadı"
+        check("thinking_budget round-trip", gemini_thinking_budget(), 512)
+        assert set_fallback_models(["gemini-x", "gemini-x", " gemini-y "]), "set_fallback_models yazamadı"
+        check("fallback_models temizle+tekilleştir", get_fallback_models(), ["gemini-x", "gemini-y"])
+        assert set_gemini_retry_max(3), "set_gemini_retry_max yazamadı"
+        check("retry_max round-trip", get_gemini_retry_max(), 3)
+
+        # 3) Bozuk/geçersiz değerler güvenle varsayılana/sınıra düşer.
+        c = load_config()
+        c["gemini_max_output_tokens"] = "abc"
+        save_config(c)
+        check("bozuk max_output_tokens", get_max_output_tokens(), MAX_OUTPUT_TOKENS_DEFAULT)
+
+        c = load_config()
+        c["gemini_thinking_budget"] = -5
+        save_config(c)
+        check("negatif thinking_budget -> 0", gemini_thinking_budget(), 0)
+
+        c = load_config()
+        c["gemini_fallback_models"] = "not-a-list"
+        save_config(c)
+        check("bozuk fallback_models", get_fallback_models(), list(FALLBACK_MODELS_DEFAULT))
+
+        c = load_config()
+        c["gemini_retry_max"] = 0
+        save_config(c)
+        check("retry_max alt sınır 1", get_gemini_retry_max(), 1)
+
+        # 4) Boş liste yazılırsa varsayılana düşer (yedek model daima var).
+        assert set_fallback_models([]), "set_fallback_models([]) yazamadı"
+        check("boş fallback_models -> varsayılan", get_fallback_models(), list(FALLBACK_MODELS_DEFAULT))
+    finally:
+        APP_DATA_DIR, CONFIG_FILE = orig_dir, orig_file
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if failures:
+        print(f"[FAIL] config_manager self-test: {failures} hata")
+        raise SystemExit(1)
+    print("[OK] config_manager self-test geçti.")
+
+
+if __name__ == "__main__":
+    _self_test()
