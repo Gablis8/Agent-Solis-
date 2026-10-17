@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import tempfile
 
 from PySide6.QtCore import (
     Q_ARG,
@@ -1086,7 +1087,7 @@ class Bridge(QObject):
         session = self.chat_session
 
         def _work():
-            return {"removed": session.forget_preference(mid)}
+            return {"removed_pref": session.forget_preference(mid)}
 
         self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
 
@@ -1147,6 +1148,76 @@ class Bridge(QObject):
 
         self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
 
+    # ---------- MEMORY FAZ 3: dosya tabanlı yedek (QFileDialog) ----------
+
+    @Slot(str)
+    def saveMemoryFile(self, json_text):
+        """Hafıza JSON'unu diske yazar (panel 'Dışa aktar'). QFileDialog GUI
+        iş parçacığında çalışır; dosya yazımı burada (kısa) yapılır."""
+        text = json_text if isinstance(json_text, str) else ""
+        if not (text or "").strip():
+            self.memoryActionResult.emit(False, "Dışa aktarılacak veri yok.")
+            return
+        try:
+            path, _ = QFileDialog.getSaveFileName(
+                self.parent(),
+                "Hafızayı kaydet",
+                "agentspace-memory.json",
+                "JSON (*.json)",
+            )
+        except Exception as e:
+            logger.warning("saveMemoryFile dialog failed: %s", type(e).__name__)
+            path = ""
+        if not path:
+            self.memoryActionResult.emit(False, "Kaydetme iptal edildi.")
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except Exception as e:
+            logger.warning("Hafıza dosyası yazılamadı: %s", type(e).__name__)
+            self.memoryActionResult.emit(False, "Dosya yazılamadı: %s" % e)
+            return
+        self.memoryActionResult.emit(
+            True, "Dışa aktarıldı: %s" % os.path.basename(path)
+        )
+
+    @Slot()
+    def loadMemoryFile(self):
+        """Diskten JSON hafıza seçip mevcut projeye aktarır (panel 'İçe aktar')."""
+        try:
+            path, _ = QFileDialog.getOpenFileName(
+                self.parent(), "Hafıza dosyası seç", "", "JSON (*.json)"
+            )
+        except Exception as e:
+            logger.warning("loadMemoryFile dialog failed: %s", type(e).__name__)
+            path = ""
+        if not path:
+            self.memoryActionResult.emit(False, "İçe aktarma iptal edildi.")
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                text = fh.read()
+        except Exception as e:
+            logger.warning("Hafıza dosyası okunamadı: %s", type(e).__name__)
+            self.memoryActionResult.emit(False, "Dosya okunamadı: %s" % e)
+            return
+        session = self.chat_session
+
+        def _work():
+            try:
+                data = json.loads(text) if text else {}
+            except Exception:
+                return {"ok": False, "error": "Geçersiz JSON."}
+            try:
+                rep = session.import_memory(data)
+            except Exception as e:
+                logger.warning("import_memory failed: %s", type(e).__name__)
+                return {"ok": False, "error": "İçe aktarma başarısız."}
+            return {"ok": True, "imported": rep}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
     @Slot(str)
     def deliverMemoryActionResult(self, payload):
         """Panel eylemlerinin sonucunu tek sinyalde iletir."""
@@ -1173,6 +1244,8 @@ class Bridge(QObject):
         """Panel eylemi için kısa, kullanıcı-dostu mesaj üretir."""
         if data.get("error"):
             return str(data.get("error"))
+        if "removed_pref" in data:
+            return "%d tercih silindi." % data.get("removed_pref", 0)
         if "removed" in data:
             return "%d anı unutuldu (%s)." % (
                 data.get("removed", 0),
@@ -1186,8 +1259,10 @@ class Bridge(QObject):
             )
         if "semantic" in data:
             return "Anlamsal arama %s." % ("açık" if data["semantic"] else "kapalı")
-        if data.get("ok"):
-            return "Kaydedildi."
+        if "ok" in data:
+            if data.get("ok"):
+                return "Kaydedildi."
+            return "İşlem başarısız (hafıza yazılamadı)."
         return "Tamamlandı."
 
 
@@ -1363,12 +1438,16 @@ def _self_test():
 
     # Panel eylem mesajları (kullanıcı-dostu).
     assert "3 anı unutuldu" in Bridge._memory_action_message(None, {"removed": 3})
+    assert Bridge._memory_action_message(None, {"removed_pref": 2}) == "2 tercih silindi."
     assert "açık" in Bridge._memory_action_message(None, {"semantic": True})
     assert "kapalı" in Bridge._memory_action_message(None, {"semantic": False})
     assert "2 anı, 1 adım" in Bridge._memory_action_message(
         None, {"imported": {"memories": 2, "steps": 1}}
     )
     assert Bridge._memory_action_message(None, {"ok": True}) == "Kaydedildi."
+    assert Bridge._memory_action_message(None, {"ok": False}) == (
+        "İşlem başarısız (hafıza yazılamadı)."
+    )
     assert Bridge._memory_action_message(None, {"error": "boom"}) == "boom"
 
     # deliverMemoryData: getMemories (stats var) -> op=list; search (query var) -> op=search.
@@ -1411,6 +1490,122 @@ def _self_test():
     stats_obj = _Stub()
     stats_obj._ai_stats = {"groq": 4, "gemini": 9}
     assert json.loads(Bridge.getAiRoutingStats(stats_obj)) == {"groq": 4, "gemini": 9}
+
+    # ---- MEMORY FAZ 3: panel slot/sinyal varligi + dosya yedek (save/load) ----
+    for slot_name in (
+        "getMemories", "searchMemories", "forgetMemory", "forgetAllMemories",
+        "addPreference", "forgetPreference", "setMemorySemantic",
+        "exportMemory", "importMemory", "runMemoryMaintenance",
+        "saveMemoryFile", "loadMemoryFile",
+        "deliverMemoryExport", "deliverMemoryActionResult",
+    ):
+        assert callable(getattr(Bridge, slot_name, None)), slot_name
+    assert hasattr(Bridge, "memoryData"), "memoryData sinyali yok"
+    assert hasattr(Bridge, "memoryActionResult"), "memoryActionResult sinyali yok"
+
+    # deliverMemoryExport: op=export + veri gecisimi (panel -> saveMemoryFile).
+    exp = _MemBridge()
+    Bridge.deliverMemoryExport(exp, json.dumps({"data": {"brief": "b"}}))
+    exp_payload = json.loads(exp.memoryData.emits[-1][0])
+    assert exp_payload["op"] == "export", exp_payload
+    assert exp_payload["data"] == {"brief": "b"}, exp_payload
+
+    class _FileBridgeStub:
+        def __init__(self):
+            self.memoryActionResult = _Sig()
+            self.chat_session = None
+            self._pool = None
+
+        def parent(self):
+            return None
+
+    class _FakeDialog:
+        save_path = ""
+        open_path = ""
+
+        @classmethod
+        def getSaveFileName(cls, *args, **kwargs):
+            return (cls.save_path, "JSON (*.json)")
+
+        @classmethod
+        def getOpenFileName(cls, *args, **kwargs):
+            return (cls.open_path, "JSON (*.json)")
+
+    tmp_save = os.path.join(tempfile.gettempdir(), "agentspace-selftest-mem.json")
+    tmp_in = os.path.join(tempfile.gettempdir(), "agentspace-selftest-in.json")
+    tmp_bad = os.path.join(tempfile.gettempdir(), "agentspace-selftest-bad.json")
+
+    def _rm(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    saved_dialog = globals().get("QFileDialog")
+    globals()["QFileDialog"] = _FakeDialog
+    try:
+        # saveMemoryFile: bos veri -> hata; dialog iptal -> hata; gercek yazim -> OK.
+        fb = _FileBridgeStub()
+        Bridge.saveMemoryFile(fb, "   ")
+        assert fb.memoryActionResult.emits[-1][0] is False
+        assert "yok" in fb.memoryActionResult.emits[-1][1]
+
+        Bridge.saveMemoryFile(fb, '{"a": 1}')
+        assert fb.memoryActionResult.emits[-1][0] is False
+        assert "iptal" in fb.memoryActionResult.emits[-1][1]
+
+        _FakeDialog.save_path = tmp_save
+        Bridge.saveMemoryFile(fb, '{"b": 2}')
+        assert fb.memoryActionResult.emits[-1][0] is True
+        assert "agentspace-selftest-mem.json" in fb.memoryActionResult.emits[-1][1]
+        with open(tmp_save, "r", encoding="utf-8") as fh:
+            assert fh.read() == '{"b": 2}'
+
+        # loadMemoryFile: dialog iptal -> hata; gecerli dosya -> import calisir;
+        # bozuk JSON -> yakalanip hata doner (istek kirilmaz).
+        class _ImpSession:
+            def __init__(self):
+                self.got = None
+
+            def import_memory(self, data):
+                self.got = data
+                return {"memories": 2, "steps": 1}
+
+        class _PoolCapture:
+            def __init__(self):
+                self.tasks = []
+
+            def start(self, task):
+                self.tasks.append(task)
+
+        lb = _FileBridgeStub()
+        lb.chat_session = _ImpSession()
+        lb._pool = _PoolCapture()
+
+        Bridge.loadMemoryFile(lb)
+        assert lb.memoryActionResult.emits[-1][0] is False
+        assert "iptal" in lb.memoryActionResult.emits[-1][1]
+
+        with open(tmp_in, "w", encoding="utf-8") as fh:
+            json.dump({"brief": "x"}, fh)
+        _FakeDialog.open_path = tmp_in
+        Bridge.loadMemoryFile(lb)
+        assert len(lb._pool.tasks) == 1, lb._pool.tasks
+        out = lb._pool.tasks[0].fn()  # Qt invokeMethod olmadan is fonksiyonunu dene
+        assert out.get("ok") is True, out
+        assert lb.chat_session.got == {"brief": "x"}, lb.chat_session.got
+
+        with open(tmp_bad, "w", encoding="utf-8") as fh:
+            fh.write("{bozuk json")
+        _FakeDialog.open_path = tmp_bad
+        Bridge.loadMemoryFile(lb)
+        out = lb._pool.tasks[-1].fn()
+        assert out == {"ok": False, "error": "Geçersiz JSON."}, out
+    finally:
+        globals()["QFileDialog"] = saved_dialog
+        _rm(tmp_save)
+        _rm(tmp_in)
+        _rm(tmp_bad)
 
     print("[OK] bridge izleme olayları self-test geçti.")
 

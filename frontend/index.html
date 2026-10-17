@@ -67,6 +67,7 @@
         <span id="topbar-folder" class="topbar-folder" title=""></span>
         <span class="topbar-spacer"></span>
         <button id="topbar-api-btn" class="topbar-btn topbar-btn-accent" type="button" title="Gemini ve Groq API anahtarlarini yonet">API G&#304;R</button>
+        <button id="topbar-memory-btn" class="topbar-btn" type="button" title="Proje haf&#305;zas&#305;n&#305; g&#246;r&#252;nt&#252;le ve y&#246;net">HAFIZA</button>
         <button id="topbar-folder-btn" class="topbar-btn" type="button" title="Baska bir proje klasorune gec">PROJE KLAS&#304;R&#304; SE&#214;C</button>
       </header>
       <div class="main-frame">
@@ -205,6 +206,58 @@
 
           <div class="modal-actions">
             <button id="api-modal-save" class="btn btn-primary" type="button">KAYDET</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Haf&#305;za y&#246;netim modal (ust bar: HAFIZA) — "Hat&#305;rlad&#305;klar&#305;m" -->
+    <div id="memory-modal" class="modal-overlay" hidden>
+      <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="memory-modal-title">
+        <div class="modal-header">
+          <h2 id="memory-modal-title" class="modal-title">Hat&#305;rlad&#305;klar&#305;m</h2>
+          <button id="memory-modal-close" class="modal-close" type="button" title="Kapat">&#10005;</button>
+        </div>
+        <div class="modal-body">
+          <div id="memory-stats" class="memory-stats"></div>
+
+          <div class="memory-toolbar">
+            <input id="memory-search-input" class="field-input memory-search-input" type="text" placeholder="An&#305;larda ara (FTS5 + anlamsal)&#8230;" autocomplete="off" spellcheck="false">
+            <button id="memory-search-btn" class="btn btn-secondary modal-mini-btn" type="button">Ara</button>
+            <button id="memory-search-clear" class="btn btn-secondary modal-mini-btn" type="button" hidden>Temizle</button>
+          </div>
+
+          <label class="modal-toggle-row" for="memory-semantic-toggle">
+            <input id="memory-semantic-toggle" class="modal-toggle-input" type="checkbox">
+            <span class="modal-toggle-label">Anlamsal arama</span>
+            <span class="modal-section-hint">embedding (Gemini kotas&#305;) &#8212; parafraz/e&#351;anlam yakalar</span>
+          </label>
+
+          <div class="modal-section-label">
+            Kullan&#305;c&#305; Tercihleri
+            <span class="modal-section-hint">t&#252;m projelerde ge&#231;erli (global)</span>
+          </div>
+          <div id="memory-pref-list" class="memory-list memory-pref-list"></div>
+          <div class="memory-toolbar">
+            <input id="memory-pref-input" class="field-input memory-search-input" type="text" placeholder="Yeni tercih (&#246;rn. 'kod yorumlar&#305; T&#252;rk&#231;e olsun')" autocomplete="off" spellcheck="false">
+            <button id="memory-pref-add" class="btn btn-secondary modal-mini-btn" type="button">Ekle</button>
+          </div>
+
+          <div class="modal-section-label">
+            An&#305;lar
+            <span id="memory-count" class="modal-section-hint"></span>
+          </div>
+          <div id="memory-list" class="memory-list"></div>
+
+          <p id="memory-msg" class="modal-msg" hidden></p>
+
+          <div class="modal-actions modal-actions-split">
+            <div class="modal-actions-left">
+              <button id="memory-export-btn" class="btn btn-secondary modal-mini-btn" type="button">D&#305;&#351;a aktar</button>
+              <button id="memory-import-btn" class="btn btn-secondary modal-mini-btn" type="button">&#304;&#231;e aktar</button>
+              <button id="memory-maintenance-btn" class="btn btn-secondary modal-mini-btn" type="button">Bak&#305;m</button>
+            </div>
+            <button id="memory-forget-all-btn" class="btn btn-danger modal-mini-btn" type="button">T&#252;m&#252;n&#252; sil</button>
           </div>
         </div>
       </div>

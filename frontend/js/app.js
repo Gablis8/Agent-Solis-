@@ -51,6 +51,49 @@
   var groqTestMsg = document.getElementById("groq-test-msg");
   var groqRoutingStats = document.getElementById("groq-routing-stats");
 
+  // ---------- "Hat\u0131rlad\u0131klar\u0131m" haf\u0131za paneli (MEMORY FAZ 3) ----------
+
+  var topbarMemoryBtn = document.getElementById("topbar-memory-btn");
+  var memoryModal = document.getElementById("memory-modal");
+  var memoryModalClose = document.getElementById("memory-modal-close");
+  var memoryStatsEl = document.getElementById("memory-stats");
+  var memorySearchInput = document.getElementById("memory-search-input");
+  var memorySearchBtn = document.getElementById("memory-search-btn");
+  var memorySearchClear = document.getElementById("memory-search-clear");
+  var memorySemanticToggle = document.getElementById("memory-semantic-toggle");
+  var memoryPrefList = document.getElementById("memory-pref-list");
+  var memoryPrefInput = document.getElementById("memory-pref-input");
+  var memoryPrefAdd = document.getElementById("memory-pref-add");
+  var memoryCount = document.getElementById("memory-count");
+  var memoryList = document.getElementById("memory-list");
+  var memoryMsgEl = document.getElementById("memory-msg");
+  var memoryExportBtn = document.getElementById("memory-export-btn");
+  var memoryImportBtn = document.getElementById("memory-import-btn");
+  var memoryMaintenanceBtn = document.getElementById("memory-maintenance-btn");
+  var memoryForgetAllBtn = document.getElementById("memory-forget-all-btn");
+
+  var MEMORY_KIND_LABELS = {
+    intent: "\u0130lk istek",
+    request: "\u0130stek",
+    reply: "Yan\u0131t",
+    step_result: "Ad\u0131m sonucu",
+    fact: "Not / Ger\u00e7ek",
+    decision: "Karar",
+    summary: "\u00d6zet",
+    preference: "Tercih",
+  };
+
+  var memoryState = {
+    query: "",
+    memories: [],
+    stats: {},
+    preferences: [],
+    semantic: false,
+  };
+  var forgetAllArmed = false;
+  var forgetAllTimer = null;
+  var memoryKeepMsg = false;
+
   var bracketedPaste = {};
   var lastPaste = {};
 
@@ -320,6 +363,412 @@
     setGroqTestMsg("", "");
   }
 
+  // ---------- Ust bar: "Hat\u0131rlad\u0131klar\u0131m" haf\u0131za paneli ----------
+
+  function setMemoryMsg(text, kind) {
+    if (!memoryMsgEl) {
+      return;
+    }
+    if (!text) {
+      memoryMsgEl.hidden = true;
+      memoryMsgEl.textContent = "";
+      memoryMsgEl.className = "modal-msg";
+      return;
+    }
+    memoryMsgEl.textContent = text;
+    memoryMsgEl.className =
+      "modal-msg " + (kind === "error" ? "modal-error" : "modal-success");
+    memoryMsgEl.hidden = false;
+  }
+
+  function formatBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) {
+      return n + " B";
+    }
+    if (n < 1024 * 1024) {
+      return (n / 1024).toFixed(1) + " KB";
+    }
+    return (n / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function memoryMetaText(m) {
+    var parts = [];
+    if (m.created_at) {
+      parts.push(String(m.created_at));
+    }
+    if (m.importance !== undefined && m.importance !== null) {
+      parts.push("önem " + m.importance);
+    }
+    if (m.use_count !== undefined && m.use_count !== null && Number(m.use_count) > 0) {
+      parts.push("kullanım " + m.use_count);
+    }
+    if (m.step_no) {
+      parts.push("adım " + m.step_no);
+    }
+    return parts.join(" \u00b7 ");
+  }
+
+  function buildMemoryItem(record, opts) {
+    opts = opts || {};
+    var pinned = Number(record.pinned) === 1;
+    var item = document.createElement("div");
+    item.className = "memory-item" + (pinned ? " memory-item-pinned" : "");
+
+    var head = document.createElement("div");
+    head.className = "memory-item-head";
+
+    var k = record.kind || "";
+    var kind = document.createElement("span");
+    kind.className = "memory-kind memory-kind-" + k;
+    kind.textContent = MEMORY_KIND_LABELS[k] || k || "an\u0131";
+    head.appendChild(kind);
+
+    var meta = document.createElement("span");
+    meta.className = "memory-meta";
+    meta.textContent = memoryMetaText(record);
+    head.appendChild(meta);
+
+    var spacer = document.createElement("span");
+    spacer.className = "memory-spacer";
+    head.appendChild(spacer);
+
+    if (pinned) {
+      var lock = document.createElement("span");
+      lock.className = "memory-lock";
+      lock.textContent = "\ud83d\udd12";
+      lock.title = "\u0130lk istek / pinli not \u2014 asla silinmez";
+      head.appendChild(lock);
+    }
+
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "memory-del";
+    del.textContent = "\u2715";
+    del.title = pinned ? "Kilitli \u2014 silinemez" : "Bu an\u0131y\u0131 unut";
+    del.disabled = pinned || !record.id;
+    del.addEventListener("click", function () {
+      if (record.id && bridge) {
+        bridge.forgetMemory(String(record.id));
+      }
+    });
+    head.appendChild(del);
+
+    item.appendChild(head);
+
+    var content = document.createElement("div");
+    content.className = "memory-content";
+    content.textContent = record.content || "";
+    item.appendChild(content);
+    return item;
+  }
+
+  function renderMemoryStats() {
+    if (!memoryStatsEl) {
+      return;
+    }
+    memoryStatsEl.innerHTML = "";
+    var s = memoryState.stats || {};
+    if (!s.enabled) {
+      var off = document.createElement("span");
+      off.className = "memory-stat";
+      off.textContent = "Haf\u0131za bu oturumda etkin de\u011fil.";
+      memoryStatsEl.appendChild(off);
+      return;
+    }
+    var inner = s.stats || {};
+    var addStat = function (label, value) {
+      var el = document.createElement("span");
+      el.className = "memory-stat";
+      var a = document.createElement("span");
+      a.textContent = label;
+      var b = document.createElement("span");
+      b.className = "memory-stat-value";
+      b.textContent = String(value);
+      el.appendChild(a);
+      el.appendChild(b);
+      memoryStatsEl.appendChild(el);
+    };
+    addStat("An\u0131", inner.memories || 0);
+    addStat("\u0130lk istek", inner.intents || 0);
+    addStat("Ad\u0131m", inner.steps || 0);
+    addStat("Vekt\u00f6rl\u00fc", inner.embedded || 0);
+    addStat("Tercih", inner.preferences || 0);
+    if (s.db_bytes) {
+      addStat("DB", formatBytes(s.db_bytes));
+    }
+    var pathEl = document.createElement("div");
+    pathEl.className = "memory-stat-path";
+    pathEl.textContent = (s.project || "") + (s.project_path ? "  \u2022  " + s.project_path : "");
+    pathEl.title = pathEl.textContent;
+    memoryStatsEl.appendChild(pathEl);
+  }
+
+  function renderPreferences() {
+    if (!memoryPrefList) {
+      return;
+    }
+    memoryPrefList.innerHTML = "";
+    var prefs = memoryState.preferences || [];
+    if (!prefs.length) {
+      var empty = document.createElement("div");
+      empty.className = "memory-empty";
+      empty.textContent = "Hen\u00fcz tercih yok. Kodlama tarz\u0131n\u0131 buraya ekle.";
+      memoryPrefList.appendChild(empty);
+      return;
+    }
+    prefs.forEach(function (p) {
+      var item = document.createElement("div");
+      item.className = "memory-item";
+      var head = document.createElement("div");
+      head.className = "memory-item-head";
+      var kind = document.createElement("span");
+      kind.className = "memory-kind memory-kind-preference";
+      kind.textContent = "Tercih";
+      head.appendChild(kind);
+      var meta = document.createElement("span");
+      meta.className = "memory-meta";
+      meta.textContent = p.created_at || "";
+      head.appendChild(meta);
+      var spacer = document.createElement("span");
+      spacer.className = "memory-spacer";
+      head.appendChild(spacer);
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "memory-del";
+      del.textContent = "\u2715";
+      del.title = "Tercihi sil";
+      del.addEventListener("click", function () {
+        if (p.id && bridge) {
+          bridge.forgetPreference(String(p.id));
+        }
+      });
+      head.appendChild(del);
+      item.appendChild(head);
+      var content = document.createElement("div");
+      content.className = "memory-content";
+      content.textContent = p.content || "";
+      item.appendChild(content);
+      memoryPrefList.appendChild(item);
+    });
+  }
+
+  function renderMemoryList() {
+    if (!memoryList) {
+      return;
+    }
+    memoryList.innerHTML = "";
+    var items = memoryState.memories || [];
+    if (!items.length) {
+      var empty = document.createElement("div");
+      empty.className = "memory-empty";
+      empty.textContent = memoryState.query
+        ? "E\u015fle\u015fen an\u0131 bulunamad\u0131."
+        : "Hen\u00fcz an\u0131 yok.";
+      memoryList.appendChild(empty);
+      return;
+    }
+    items.forEach(function (m) {
+      memoryList.appendChild(buildMemoryItem(m));
+    });
+  }
+
+  function updateMemorySearchUi() {
+    var active = !!memoryState.query;
+    if (memorySearchClear) {
+      memorySearchClear.hidden = !active;
+    }
+    if (memoryCount) {
+      var n = (memoryState.memories || []).length;
+      memoryCount.textContent = active
+        ? n + " sonu\u00e7 \u00b7 '" + memoryState.query + "'"
+        : n + " kay\u0131t";
+    }
+  }
+
+  function refreshMemories(keepMsg) {
+    if (!bridge) {
+      return;
+    }
+    memoryKeepMsg = !!keepMsg;
+    if (memoryState.query) {
+      bridge.searchMemories(memoryState.query);
+    } else {
+      bridge.getMemories(JSON.stringify({ limit: 200 }));
+    }
+  }
+
+  function onMemoryData(json) {
+    var data = {};
+    try {
+      data = JSON.parse(json);
+    } catch (e) {
+      data = {};
+    }
+    var op = data.op;
+
+    if (op === "export") {
+      if (!data.data) {
+        setMemoryMsg("D\u0131\u015fa aktar\u0131lacak veri yok.", "error");
+        return;
+      }
+      if (bridge && bridge.saveMemoryFile) {
+        bridge.saveMemoryFile(JSON.stringify(data.data, null, 2));
+      }
+      return;
+    }
+
+    if (op === "search") {
+      memoryState.query = data.query || "";
+      memoryState.memories = data.memories || [];
+      renderMemoryList();
+      updateMemorySearchUi();
+      if (!memoryKeepMsg) {
+        setMemoryMsg(
+          memoryState.memories.length + " sonu\u00e7 bulundu.",
+          memoryState.memories.length ? "success" : "error"
+        );
+      }
+      memoryKeepMsg = false;
+      return;
+    }
+
+    memoryKeepMsg = false;
+    memoryState.query = "";
+    memoryState.memories = data.memories || [];
+    memoryState.preferences = data.preferences || [];
+    memoryState.stats = data.stats || {};
+    memoryState.semantic = data.semantic !== false;
+    if (memorySemanticToggle) {
+      memorySemanticToggle.checked = !!memoryState.semantic;
+    }
+    renderMemoryStats();
+    renderPreferences();
+    renderMemoryList();
+    updateMemorySearchUi();
+  }
+
+  function onMemoryActionResult(success, message) {
+    setMemoryMsg(
+      message || (success ? "Tamamland\u0131." : "\u0130\u015flem ba\u015far\u0131s\u0131z."),
+      success ? "success" : "error"
+    );
+    if (success) {
+      refreshMemories(true);
+    }
+  }
+
+  function memorySearch() {
+    var q = memorySearchInput ? (memorySearchInput.value || "").trim() : "";
+    if (!q) {
+      memoryClearSearch();
+      return;
+    }
+    if (bridge) {
+      bridge.searchMemories(q);
+    }
+  }
+
+  function memoryClearSearch() {
+    if (memorySearchInput) {
+      memorySearchInput.value = "";
+    }
+    memoryState.query = "";
+    refreshMemories();
+  }
+
+  function memoryAddPreference() {
+    var text = memoryPrefInput ? (memoryPrefInput.value || "").trim() : "";
+    if (!text) {
+      setMemoryMsg("Tercih metni bo\u015f.", "error");
+      return;
+    }
+    if (bridge) {
+      bridge.addPreference(text);
+    }
+    if (memoryPrefInput) {
+      memoryPrefInput.value = "";
+    }
+  }
+
+  function memoryToggleSemantic() {
+    if (bridge && memorySemanticToggle) {
+      bridge.setMemorySemantic(!!memorySemanticToggle.checked);
+    }
+  }
+
+  function memoryExport() {
+    if (bridge) {
+      bridge.exportMemory();
+    }
+  }
+
+  function memoryImport() {
+    if (bridge && bridge.loadMemoryFile) {
+      bridge.loadMemoryFile();
+    }
+  }
+
+  function memoryMaintenance() {
+    if (bridge) {
+      bridge.runMemoryMaintenance();
+    }
+  }
+
+  function resetForgetAll() {
+    forgetAllArmed = false;
+    if (forgetAllTimer) {
+      clearTimeout(forgetAllTimer);
+      forgetAllTimer = null;
+    }
+    if (memoryForgetAllBtn) {
+      memoryForgetAllBtn.textContent = "T\u00fcm\u00fcn\u00fc sil";
+    }
+  }
+
+  function memoryForgetAll() {
+    if (!bridge || !memoryForgetAllBtn) {
+      return;
+    }
+    if (!forgetAllArmed) {
+      forgetAllArmed = true;
+      memoryForgetAllBtn.textContent = "Emin misin? T\u0131kla";
+      forgetAllTimer = setTimeout(resetForgetAll, 4000);
+      return;
+    }
+    resetForgetAll();
+    bridge.forgetAllMemories();
+  }
+
+  function openMemoryModal() {
+    if (!memoryModal) {
+      return;
+    }
+    setMemoryMsg("", "");
+    resetForgetAll();
+    memoryState = { query: "", memories: [], stats: {}, preferences: [], semantic: false };
+    if (memorySearchInput) {
+      memorySearchInput.value = "";
+    }
+    if (memoryPrefInput) {
+      memoryPrefInput.value = "";
+    }
+    memoryModal.hidden = false;
+    refreshMemories();
+    if (memorySearchInput) {
+      memorySearchInput.focus();
+    }
+  }
+
+  function closeMemoryModal() {
+    if (!memoryModal) {
+      return;
+    }
+    memoryModal.hidden = true;
+    setMemoryMsg("", "");
+    resetForgetAll();
+  }
+
   function saveApiKeys() {
     if (!bridge) {
       return;
@@ -393,6 +842,7 @@
         chatMessages.innerHTML = "";
       }
       resetReviewPanel();
+      closeMemoryModal();
       appendTrace("Yeni proje klas\u00f6r\u00fc: " + data.folder, "ok");
       if (data.term_error) {
         appendMessage("ai", data.term_error, true);
@@ -951,8 +1401,66 @@
       }
     });
   }
+  if (topbarMemoryBtn) {
+    topbarMemoryBtn.addEventListener("click", openMemoryModal);
+  }
+  if (memoryModalClose) {
+    memoryModalClose.addEventListener("click", closeMemoryModal);
+  }
+  if (memoryModal) {
+    memoryModal.addEventListener("click", function (ev) {
+      if (ev.target === memoryModal) {
+        closeMemoryModal();
+      }
+    });
+  }
+  if (memorySearchBtn) {
+    memorySearchBtn.addEventListener("click", memorySearch);
+  }
+  if (memorySearchClear) {
+    memorySearchClear.addEventListener("click", memoryClearSearch);
+  }
+  if (memorySearchInput) {
+    memorySearchInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        memorySearch();
+      }
+    });
+  }
+  if (memoryPrefAdd) {
+    memoryPrefAdd.addEventListener("click", memoryAddPreference);
+  }
+  if (memoryPrefInput) {
+    memoryPrefInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        memoryAddPreference();
+      }
+    });
+  }
+  if (memorySemanticToggle) {
+    memorySemanticToggle.addEventListener("change", memoryToggleSemantic);
+  }
+  if (memoryExportBtn) {
+    memoryExportBtn.addEventListener("click", memoryExport);
+  }
+  if (memoryImportBtn) {
+    memoryImportBtn.addEventListener("click", memoryImport);
+  }
+  if (memoryMaintenanceBtn) {
+    memoryMaintenanceBtn.addEventListener("click", memoryMaintenance);
+  }
+  if (memoryForgetAllBtn) {
+    memoryForgetAllBtn.addEventListener("click", memoryForgetAll);
+  }
   document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape" && apiModal && !apiModal.hidden) {
+    if (ev.key !== "Escape") {
+      return;
+    }
+    if (memoryModal && !memoryModal.hidden) {
+      closeMemoryModal();
+      return;
+    }
+    if (apiModal && !apiModal.hidden) {
       closeApiModal();
     }
   });
@@ -1029,6 +1537,8 @@
     bridge.apiKeyResult.connect(onApiKeyResult);
     bridge.multiKeyResult.connect(onMultiKeyResult);
     bridge.groqTestResult.connect(onGroqTestResult);
+    bridge.memoryData.connect(onMemoryData);
+    bridge.memoryActionResult.connect(onMemoryActionResult);
     bridge.terminalData.connect(onTerminalData);
     bridge.chatResult.connect(onChatResult);
     bridge.reviewApproveResult.connect(onReviewApprove);
