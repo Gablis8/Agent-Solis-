@@ -14,7 +14,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtWidgets import QFileDialog
 
-from backend import config_manager, service
+from backend import config_manager, gemini_client, service
 from backend.bridge_listener import IDLE_QUIET, IDLE_WAIT_TIMEOUT, OpenCodeBridge
 from backend.chat_service import ChatSession
 from backend.prompt_detector import (
@@ -97,12 +97,18 @@ class Bridge(QObject):
     # Otonom adim izleme akisi: (metin, tip) — tip: ok | warn | err | info.
     agentTrace = Signal(str, str)
     viewportResized = Signal(int, int)
+    # MEMORY FAZ 3: "Hatırladıklarım" paneli veri akışı (JSON) + eylem sonucu.
+    memoryData = Signal(str)
+    memoryActionResult = Signal(bool, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pool = QThreadPool(self)
         self.terminals = TerminalManager(on_data=self._on_terminal_data)
-        self.chat_session = ChatSession()
+        # Kalıcı hafıza: oturum, geçerli proje klasörüne bağlı açılır ve açılışta
+        # diskteki hafızadan geri yüklenir (bkz. _new_chat_session).
+        self._memory_traced_session = None
+        self.chat_session = self._new_chat_session()
 
         # Gemini ile sol paneldeki OpenCode penceresi arasındaki otomatik köprü.
         # Terminal verisi feed_incoming ile beslenir; promptlar send() ile
@@ -124,6 +130,10 @@ class Bridge(QObject):
         self._chat_inflight = False
         self._suppress_chat_result = False
         self._suppress_forward_result = False
+
+        # Son gönderilen sohbet metni (otonom devam mesajlarını ayırt etmek için;
+        # MEMORY FAZ 2 trace gürültüsünü azaltır).
+        self._last_chat_text = ""
 
         # Proje nesli (epoch): proje klasoru degistiginde artar. Yolda kalan
         # ajan gorevleri bu sayaci kontrol edip yeni projeye YAZMAZ.
@@ -203,6 +213,12 @@ class Bridge(QObject):
         self._suppress_forward_result = bool(self._forwarding)
         self._suppress_chat_result = bool(self._chat_inflight)
 
+        # Kota beklemesindeki istek varsa IPTAL et: eski projenin istegi yeni
+        # projeye tasinmaz (bekleme thread'i en gec ~0.5 sn icinde kirilir).
+        if self._chat_inflight:
+            gemini_client.cancel_waiting()
+            self._trace("Bekleyen istek iptal edildi (proje değişimi).", "warn")
+
         # Yolda kalan gorevler bu sayac degisince gonderim yapmaz.
         self._project_epoch += 1
 
@@ -218,7 +234,8 @@ class Bridge(QObject):
             term_error = "Yeni klasörde terminal açılamadı."
 
         self._trace("Yeni proje: %s" % folder, "ok")
-        self._trace("Sohbet ve oturum belleği sıfırlandı.", "info")
+        self._trace("Sohbet belleği yeni proje için sıfırlandı.", "info")
+        self._trace_memory_loaded()
         return json.dumps(
             {
                 "success": True,
@@ -229,6 +246,18 @@ class Bridge(QObject):
             ensure_ascii=False,
         )
 
+    def _new_chat_session(self):
+        """Geçerli proje klasörüne bağlı yeni bir sohbet oturumu açar.
+
+        Kalıcı hafıza (MEMORY FAZ 1): oturum açılışta o projenin diskteki
+        hafızasından geri yüklenir. Proje klasörü yoksa hafızasız (session-only)
+        çalışır.
+        """
+        return ChatSession(
+            on_event=self._on_chat_event,
+            project_path=config_manager.get_project_folder(),
+        )
+
     def _reset_project_state(self):
         """Yeni proje icin tum proje-bagli durumu sifirlar ve terminali yeniden kurar."""
         # 1) Bekleyen ajan gorevini iptal et (await_result BridgeStopped ile biter).
@@ -236,11 +265,13 @@ class Bridge(QObject):
         self._pending_prompts = []
         self._forwarding = False
         # 2) Otonom mod sayaclari + sohbet bellegi.
+        #    YENI PROJE -> YENI OTURUM: eski projenin kalici hafizasi yeni projeye
+        #    karismaz; her proje kendi hafizasindan geri yuklenir.
         self._auth_steps = 0
         self._tag_retries = 0
         self._anchor_tracked = ""
         self._trace_seq = 0
-        self.chat_session.reset()
+        self.chat_session = self._new_chat_session()
         # 3) Terminali kapat; kopru durumunu temizle (stop_event dahil).
         self.terminals.stop_all()
         self.oc_bridge.reset()
@@ -258,6 +289,9 @@ class Bridge(QObject):
         except Exception as e:
             logger.error("Failed to start terminals: %s", type(e).__name__)
             self.terminalData.emit(0, "Failed to start terminals.\r\n")
+            return
+        # Açılışta proje hafızası yüklendiyse bir kez bildir.
+        self._trace_memory_loaded()
 
     @Slot(int, str)
     def writeTerminal(self, term_id, text):
@@ -270,6 +304,7 @@ class Bridge(QObject):
     @Slot(str)
     def chatSend(self, text):
         self._chat_inflight = True
+        self._last_chat_text = text or ""
         self._pool.start(_Task(self.chat_session.send_message, (text,), self, "deliverChatResult"))
 
     @Slot(str)
@@ -283,11 +318,43 @@ class Bridge(QObject):
         data = json.loads(payload)
         success = bool(data.get("success"))
         if not success:
+            # Kota/anahtar olaylari canli izlendi; burada yalnizca SONUC trace'i.
+            if data.get("cancelled"):
+                self._trace("🚫 Kota beklemesi iptal edildi.", "warn")
+                self.chatResult.emit(False, "Kota beklemesi iptal edildi.")
+                return
+            switches = int(data.get("switch_count") or 0)
+            if switches:
+                self._trace(
+                    "❌ Gemini yanıt vermedi — %d anahtar denendi (kota/geçersiz): %s"
+                    % (max(switches, 1), data.get("error", "")),
+                    "err",
+                )
             self.chatResult.emit(False, data.get("error", "AI request failed."))
             return
 
         text = data.get("text") or ""
+
+        # MEMORY FAZ 3: yerel hafıza komutu (Gemini'ye gidilmedi; çapa korunur).
+        # Panel gürültüsü olmadan doğrudan sonucu göster.
+        if data.get("local_command"):
+            self.chatResult.emit(True, text)
+            return
+
         prompt = extract_agent_prompt(text)
+
+        # MEMORY FAZ 2: hafıza anlatım bloğu bu istekte enjekte edildiyse tek satır iz.
+        # (Otonom "devam" adımlarında panel gürültüsünü azaltmak için atlanır.)
+        mem = data.get("memory") or {}
+        if mem.get("injected") and self._last_chat_text not in (
+            AUTO_CONTINUE_MESSAGE,
+            APPROVE_CONTINUE_MESSAGE,
+        ):
+            self._trace(
+                "🧠 Hafıza: proje amacı + %d anı enjekte edildi (~%d token)."
+                % (int(mem.get("items") or 0), int(mem.get("tokens") or 0)),
+                "info",
+            )
 
         # FIX-2 (tag-recovery): Gemini bir kodlama adımını ETİKETSİZ üretirse
         # otomatik olarak etiketli formatta yeniden üretmesini ister (sınırlı deneme).
@@ -301,13 +368,6 @@ class Bridge(QObject):
                 )
                 self.chatSend(_TAG_RETRY_MESSAGE)
                 return
-
-        statuses = data.get("statuses")
-        if isinstance(statuses, list) and 429 in statuses:
-            self._trace(
-                "Gemini sınırına takılındı; %d. denemede başarılı." % len(statuses),
-                "ok",
-            )
 
         result = text
         if prompt is not None:
@@ -324,9 +384,134 @@ class Bridge(QObject):
 
     # ---------- Yardımcılar: otonom izleme + çalıştırılabilirlik ----------
 
+    def _on_chat_event(self, event):
+        """Gemini kota/anahtar geçiş olaylarını "OTONOM İZLEME" paneline yazar.
+
+        Sohbet worker thread'inden çağrılır; `agentTrace` sinyali Qt tarafından
+        kuyruklanıp GUI thread'inde işlenir (widget'a doğrudan dokunulmaz).
+        """
+        try:
+            etype = (event or {}).get("type")
+        except Exception:
+            return
+
+        if etype == "switch":
+            if event.get("reason") == "invalid":
+                return  # geçersizlik mesajı "invalid" olayında yazıldı
+            frm = event.get("from", "?")
+            to = event.get("to", "?")
+            self._trace(
+                "🔑 %s. anahtar kotada → %s. anahtara geçildi" % (frm, to), "warn"
+            )
+        elif etype == "invalid":
+            self._trace(
+                "❌ %s. anahtar geçersiz (API_KEY_INVALID) — devre dışı"
+                % event.get("index", "?"),
+                "err",
+            )
+        elif etype == "all_cooling":
+            self._trace(
+                "⏳ Tüm Gemini anahtarları kotada — %s sn bekleniyor (%s anahtar dolu)"
+                % (event.get("seconds", "?"), event.get("total_keys", "?")),
+                "warn",
+            )
+        elif etype == "wait_done":
+            self._trace(
+                "✅ Kota beklemesi bitti (%s sn) — devam ediliyor"
+                % int(event.get("waited") or 0),
+                "ok",
+            )
+        elif etype == "cancelled":
+            self._trace("🚫 Kota beklemesi iptal edildi.", "warn")
+
+    @Slot()
+    def cancelWaiting(self):
+        """Bekleyen kota döngüsünü iptal eder (uygulama kapanışı / proje değişimi)."""
+        gemini_client.cancel_waiting()
+
     def _trace(self, text, kind="info"):
         """Otonom adım izleme akışını UI'daki review-trace paneline gönderir."""
         self.agentTrace.emit((text or "").strip(), kind or "info")
+
+    def _trace_memory_loaded(self):
+        """Yüklenen kalıcı hafızayı (oturum başına bir kez) izleme paneline yazar."""
+        session = self.chat_session
+        if session is self._memory_traced_session:
+            return
+        self._memory_traced_session = session
+        info = session.memory_info()
+        if not info.get("enabled"):
+            return
+        stats = info.get("stats") or {}
+        total = int(stats.get("memories") or 0)
+        if total <= 0:
+            self._trace("🧠 Hafıza: bu proje için kayıtlı anı yok (yeni proje).", "info")
+            return
+        self._trace(
+            "🧠 Hafıza yüklendi: %d anı — %d hedef, %d adım (%s)."
+            % (
+                total,
+                int(stats.get("intents") or 0),
+                int(stats.get("steps") or 0),
+                info.get("project") or "proje",
+            ),
+            "ok",
+        )
+
+    def _trace_memory_saved(self):
+        """Adım sonucu kalıcı hafızaya yazıldıktan sonra tek satırlık iz."""
+        info = self.chat_session.memory_info()
+        if not info.get("enabled"):
+            return
+        stats = info.get("stats") or {}
+        total = int(stats.get("memories") or 0)
+        if total <= 0:
+            return
+        self._trace(
+            "🧠 Hafızaya kaydedildi: %d anı (adım %d)." % (total, self._trace_seq),
+            "info",
+        )
+
+    def _queue_distill(self, output):
+        """Adım bittiğinde hafıza damıtmasını ARKA PLANDA başlatır (MEMORY FAZ 2).
+
+        Kritik olmayan tek JSON çağrısıdır (`critical=False`): kota darsa beklemez,
+        uygulama akışını durdurmaz. Sonuç `deliverDistillResult` ile trace edilir.
+        """
+        session = self.chat_session
+        if not session.memory_bound() or not (output or "").strip():
+            return
+        self._pool.start(
+            _Task(session.distill_step, (output,), self, "deliverDistillResult")
+        )
+
+    @Slot(str)
+    def deliverDistillResult(self, payload):
+        """Damıtma sonucunu izleme paneline yazar (başarı/atlandı)."""
+        try:
+            data = json.loads(payload)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        if data.get("success"):
+            self._trace(
+                "🧠 Adım damıtıldı: %d gerçek, %d karar, %d sonraki adım."
+                % (
+                    int(data.get("facts") or 0),
+                    int(data.get("decisions") or 0),
+                    int(data.get("next_steps") or 0),
+                ),
+                "ok",
+            )
+            if data.get("brief"):
+                self._trace("🧠 Proje özeti güncellendi.", "info")
+            return
+        if data.get("skipped") and data.get("reason") == "quota":
+            self._trace(
+                "🧠 Damıtma atlandı (kota) — sonraki adımda tekrar denenecek.",
+                "warn",
+            )
 
     def _summarize_output(self, output, limit=260):
         """OpenCode çıktısının son bölümünü tek satırlık özete indirir."""
@@ -486,12 +671,19 @@ class Bridge(QObject):
                 % IDLE_WAIT_TIMEOUT,
                 "warn",
             )
+        # Hafıza: bu adımı 'running' olarak aç (yalnızca gerçekten gönderiliyorsa).
+        self.chat_session.begin_step(prompt)
         self.oc_bridge.send(payload, capture=True)
         snap = self.oc_bridge.await_result()
         done = False
         if snap is not None and snap.output and epoch == self._project_epoch:
-            # Son 3-4 adımın sonuçlarını çapa belleğine yaz (sliding context).
+            # Son 3-4 adımın sonuçlarını çapa belleğine yaz (sliding context);
+            # aynı zamanda diskteki kalıcı hafızaya işlenir (MEMORY FAZ 1).
             self.chat_session.record_step_result(snap.output)
+            self._trace_memory_saved()
+            # MEMORY FAZ 2: adım bitti -> hafıza damıtması (kritik olmayan tek JSON
+            # çağrısı) ARKA PLANDA başlatılır; ana otonom akışı DURDURMAZ.
+            self._queue_distill(snap.output)
             # Echo-sleeve: TASK_COMPLETE aramasına echo bölgesini dahil etme
             # (gönderilen promptun ekoosu literal marker içerebilir).
             body = snap.output
@@ -718,4 +910,406 @@ class Bridge(QObject):
         if success:
             self._trace("API anahtarları güncellendi.", "ok")
         self.multiKeyResult.emit(success, message)
+
+    # ---------- MEMORY FAZ 3: "Hatırladıklarım" paneli ----------
+
+    def _memory_payload(self, op, **extra):
+        """Panel veri sinyali için JSON paketi üretir (hata yutar)."""
+        return json.dumps({"op": op, **extra}, ensure_ascii=False, default=str)
+
+    @Slot(str)
+    def getMemories(self, payload):
+        """Panel açılışı: proje amacı/brief + anı listesi + istatistik."""
+        try:
+            data = json.loads(payload) if payload else {}
+        except Exception:
+            data = {}
+        kind = data.get("kind") or None
+        limit = int(data.get("limit") or 200)
+        session = self.chat_session
+
+        def _work():
+            return {
+                "memories": session.memory_list(kind=kind, limit=limit),
+                "stats": session.memory_stats(),
+                "preferences": session.get_preferences(),
+                "semantic": bool(config_manager.memory_semantic_enabled()),
+            }
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryData"))
+
+    @Slot(str)
+    def searchMemories(self, query):
+        """Panel araması: hibrit (FTS5+kosinüs) veya FTS5-only."""
+        session = self.chat_session
+
+        def _work():
+            return {
+                "query": query,
+                "memories": session.memory_search(query, limit=50),
+            }
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryData"))
+
+    @Slot(str)
+    def deliverMemoryData(self, payload):
+        """`getMemories`/`searchMemories` arka plan sonucunu panele iletir."""
+        try:
+            data = json.loads(payload)
+        except Exception:
+            data = {}
+        op = "list" if "stats" in data else "search"
+        self.memoryData.emit(self._memory_payload(op, **data))
+
+    @Slot(str)
+    def forgetMemory(self, memory_id):
+        """Tek bir anıyı siler (pinned/intent KORUNUR)."""
+        try:
+            mid = int(memory_id)
+        except (TypeError, ValueError):
+            self.memoryActionResult.emit(False, "Geçersiz anı kimliği.")
+            return
+        session = self.chat_session
+
+        def _work():
+            removed = session.forget_memory(mid)
+            return {"removed": removed}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
+    @Slot()
+    def forgetAllMemories(self):
+        """Projenin pinned OLMAYAN tüm anılarını siler."""
+        session = self.chat_session
+
+        def _work():
+            return {"removed": session.forget_all_memories()}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
+    @Slot(str)
+    def addPreference(self, text):
+        """Global (projeler arası) kullanıcı tercihi ekler."""
+        session = self.chat_session
+
+        def _work():
+            mid = session.add_preference(text)
+            return {"ok": mid is not None}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
+    @Slot(str)
+    def forgetPreference(self, memory_id):
+        try:
+            mid = int(memory_id)
+        except (TypeError, ValueError):
+            self.memoryActionResult.emit(False, "Geçersiz tercih kimliği.")
+            return
+        session = self.chat_session
+
+        def _work():
+            return {"removed": session.forget_preference(mid)}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
+    @Slot(bool)
+    def setMemorySemantic(self, enabled):
+        """Anlamsal (embedding) aramayı aç/kapat (kalıcı)."""
+        session = self.chat_session
+
+        def _work():
+            session.set_semantic_enabled(bool(enabled))
+            return {"semantic": bool(enabled)}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
+    @Slot()
+    def exportMemory(self):
+        """Proje hafızasını JSON olarak panele verir (kullanıcı dosyaya kaydeder)."""
+        session = self.chat_session
+
+        def _work():
+            return {"data": session.export_memory()}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryExport"))
+
+    @Slot(str)
+    def deliverMemoryExport(self, payload):
+        """Export sonucunu panele iletir (op=export)."""
+        try:
+            data = json.loads(payload)
+        except Exception:
+            data = {}
+        self.memoryData.emit(
+            self._memory_payload("export", data=data.get("data"))
+        )
+
+    @Slot(str)
+    def importMemory(self, json_text):
+        """Panelden yüklenen JSON hafızayı mevcut projeye ekler."""
+        session = self.chat_session
+
+        def _work():
+            try:
+                data = json.loads(json_text) if json_text else {}
+            except Exception:
+                return {"ok": False, "error": "Geçersiz JSON."}
+            rep = session.import_memory(data)
+            return {"ok": True, "imported": rep}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
+    @Slot()
+    def runMemoryMaintenance(self):
+        """Bakım: integrity_check + (ayarlıysa) budama + VACUUM."""
+        session = self.chat_session
+
+        def _work():
+            return {"report": session.run_maintenance()}
+
+        self._pool.start(_Task(_work, (), self, "deliverMemoryActionResult"))
+
+    @Slot(str)
+    def deliverMemoryActionResult(self, payload):
+        """Panel eylemlerinin sonucunu tek sinyalde iletir."""
+        try:
+            data = json.loads(payload)
+        except Exception:
+            data = {}
+        if "ok" in data:
+            ok = bool(data.get("ok"))
+        else:
+            ok = True
+        if "report" in data:
+            report = data.get("report") or {}
+            msg = "Bakım: bütünlük %s, budanan %s, VACUUM %s." % (
+                "OK" if report.get("ok") else "HATA",
+                report.get("pruned", 0),
+                "OK" if report.get("vacuum") else "-",
+            )
+            self.memoryActionResult.emit(bool(report.get("ok")), msg)
+            return
+        self.memoryActionResult.emit(ok, self._memory_action_message(data))
+
+    def _memory_action_message(self, data):
+        """Panel eylemi için kısa, kullanıcı-dostu mesaj üretir."""
+        if data.get("error"):
+            return str(data.get("error"))
+        if "removed" in data:
+            return "%d anı unutuldu (%s)." % (
+                data.get("removed", 0),
+                "pinned/ilk istekler korunur",
+            )
+        if data.get("imported"):
+            rep = data.get("imported") or {}
+            return "İçe aktarıldı: %d anı, %d adım." % (
+                rep.get("memories", 0),
+                rep.get("steps", 0),
+            )
+        if "semantic" in data:
+            return "Anlamsal arama %s." % ("açık" if data["semantic"] else "kapalı")
+        if data.get("ok"):
+            return "Kaydedildi."
+        return "Tamamlandı."
+
+
+# ---------------------------------------------------------------------------
+# Offline self-test: izleme olayı -> trace metni eşlemesi (Qt gerektirmez)
+# ---------------------------------------------------------------------------
+
+def _self_test():
+    """Faz 2: kota/anahtar geçiş olayları doğru trace metnine çevriliyor mu?"""
+
+    class _Stub:
+        def __init__(self):
+            self.msgs = []
+
+        def _trace(self, text, kind="info"):
+            self.msgs.append((text, kind))
+
+    cases = [
+        ({"type": "switch", "from": 1, "to": 2, "reason": "quota"}, "kotada", "warn"),
+        ({"type": "invalid", "index": 1}, "geçersiz", "err"),
+        ({"type": "all_cooling", "seconds": 60, "total_keys": 3}, "bekleniyor", "warn"),
+        ({"type": "wait_done", "waited": 90}, "beklemesi bitti", "ok"),
+        ({"type": "cancelled"}, "iptal edildi", "warn"),
+    ]
+    for event, needle, kind in cases:
+        stub = _Stub()
+        Bridge._on_chat_event(stub, event)
+        assert len(stub.msgs) == 1, (event, stub.msgs)
+        text, got_kind = stub.msgs[0]
+        assert needle in text, (event, text)
+        assert got_kind == kind, (event, got_kind)
+
+    # Geçersizlik geçişi AYRI "switch" mesajı ÜRETMEMELİ (çift mesaj olmasın):
+    # "❌ N. anahtar geçersiz" mesajı zaten "invalid" olayında yazıldı.
+    stub = _Stub()
+    Bridge._on_chat_event(
+        stub, {"type": "switch", "from": 1, "to": 2, "reason": "invalid"}
+    )
+    assert stub.msgs == [], stub.msgs
+
+    # Bozuk/bilinmeyen olay: patlamamalı ve trace üretmemeli.
+    Bridge._on_chat_event(_Stub(), None)
+    Bridge._on_chat_event(_Stub(), {"type": "bilinmeyen"})
+    Bridge._on_chat_event(_Stub(), "olay-degil")
+
+    # MEMORY FAZ 1: hafıza yüklendi/kaydedildi trace'leri (sahte oturum).
+    class _MemSession:
+        def __init__(self, enabled=True, stats=None, project="ProjeA"):
+            self._info = {
+                "enabled": enabled,
+                "stats": stats or {},
+                "project": project,
+            }
+
+        def memory_info(self):
+            return self._info
+
+    class _BridgeStub(_Stub):
+        def __init__(self, session):
+            super().__init__()
+            self.chat_session = session
+            self._memory_traced_session = None
+            self._trace_seq = 3
+
+    b = _BridgeStub(_MemSession(stats={"memories": 12, "intents": 2, "steps": 4}))
+    Bridge._trace_memory_loaded(b)
+    assert len(b.msgs) == 1 and "12 anı" in b.msgs[0][0], b.msgs
+    assert b.msgs[0][1] == "ok", b.msgs
+    # Aynı oturum için yükleme izi TEKRAR edilmemeli.
+    Bridge._trace_memory_loaded(b)
+    assert len(b.msgs) == 1, b.msgs
+    # Adım sonucu kaydedildikten sonra tek satırlık iz.
+    Bridge._trace_memory_saved(b)
+    assert len(b.msgs) == 2, b.msgs
+    assert "Hafızaya kaydedildi" in b.msgs[1][0] and "adım 3" in b.msgs[1][0], b.msgs
+
+    # Yeni proje (kayıtlı anı yok) -> bilgilendirme; hafıza kapalı -> hiç trace yok.
+    b2 = _BridgeStub(_MemSession(stats={"memories": 0, "intents": 0, "steps": 0}))
+    Bridge._trace_memory_loaded(b2)
+    assert len(b2.msgs) == 1 and "kayıtlı anı yok" in b2.msgs[0][0], b2.msgs
+    b3 = _BridgeStub(_MemSession(enabled=False))
+    Bridge._trace_memory_loaded(b3)
+    Bridge._trace_memory_saved(b3)
+    assert b3.msgs == [], b3.msgs
+
+    # MEMORY FAZ 2: damıtma kuyruklama koşulları + sonuç trace'leri.
+    class _SessionStub:
+        def __init__(self, bound=True):
+            self._bound = bound
+
+        def memory_bound(self):
+            return self._bound
+
+        def distill_step(self, output):
+            return {"success": True, "facts": 1, "decisions": 0, "next_steps": 2}
+
+    class _PoolStub:
+        def __init__(self):
+            self.tasks = []
+
+        def start(self, task):
+            self.tasks.append(task)
+
+    class _BridgeQueueStub(_Stub):
+        def __init__(self, session):
+            super().__init__()
+            self.chat_session = session
+            self._pool = _PoolStub()
+
+    bs = _BridgeQueueStub(_SessionStub(bound=True))
+    Bridge._queue_distill(bs, "adım çıktısı")
+    assert len(bs._pool.tasks) == 1, bs._pool.tasks
+    bs_off = _BridgeQueueStub(_SessionStub(bound=False))
+    Bridge._queue_distill(bs_off, "adım çıktısı")
+    Bridge._queue_distill(_BridgeQueueStub(_SessionStub(bound=True)), "   ")
+    assert bs_off._pool.tasks == [], bs_off._pool.tasks
+
+    bd = _Stub()
+    Bridge.deliverDistillResult(
+        bd,
+        json.dumps(
+            {"success": True, "facts": 3, "decisions": 1, "next_steps": 2, "brief": True}
+        ),
+    )
+    assert len(bd.msgs) == 2, bd.msgs
+    assert "3 gerçek" in bd.msgs[0][0] and bd.msgs[0][1] == "ok", bd.msgs
+    assert "özeti" in bd.msgs[1][0], bd.msgs
+    bd = _Stub()
+    Bridge.deliverDistillResult(
+        bd, json.dumps({"success": False, "skipped": True, "reason": "quota"})
+    )
+    assert len(bd.msgs) == 1 and bd.msgs[0][1] == "warn", bd.msgs
+    bd = _Stub()
+    Bridge.deliverDistillResult(
+        bd, json.dumps({"success": False, "skipped": True, "reason": "parse"})
+    )
+    Bridge.deliverDistillResult(bd, "bozuk-json")
+    assert bd.msgs == [], bd.msgs
+
+    # MEMORY FAZ 3: yerel hafıza komutu doğrudan gösterilir (trace üretmez).
+    class _Sig:
+        def __init__(self):
+            self.emits = []
+
+        def emit(self, *args):
+            self.emits.append(args)
+
+    class _ChatStub:
+        def __init__(self):
+            self._chat_inflight = True
+            self._suppress_chat_result = False
+            self.chatResult = _Sig()
+            self.msgs = []
+
+        def _trace(self, text, kind="info"):
+            self.msgs.append((text, kind))
+
+    cs = _ChatStub()
+    Bridge.deliverChatResult(
+        cs,
+        json.dumps(
+            {"success": True, "text": "🧠 2 anı unutuldu.", "local_command": True},
+            ensure_ascii=False,
+        ),
+    )
+    assert cs.chatResult.emits == [(True, "🧠 2 anı unutuldu.")], cs.chatResult.emits
+    assert cs.msgs == [], "yerel komut trace üretmemeli"
+    assert cs._chat_inflight is False
+
+    # Panel eylem mesajları (kullanıcı-dostu).
+    assert "3 anı unutuldu" in Bridge._memory_action_message(None, {"removed": 3})
+    assert "açık" in Bridge._memory_action_message(None, {"semantic": True})
+    assert "kapalı" in Bridge._memory_action_message(None, {"semantic": False})
+    assert "2 anı, 1 adım" in Bridge._memory_action_message(
+        None, {"imported": {"memories": 2, "steps": 1}}
+    )
+    assert Bridge._memory_action_message(None, {"ok": True}) == "Kaydedildi."
+    assert Bridge._memory_action_message(None, {"error": "boom"}) == "boom"
+
+    # deliverMemoryData: getMemories (stats var) -> op=list; search (query var) -> op=search.
+    class _MemBridge(_Stub):
+        def __init__(self):
+            super().__init__()
+            self.memoryData = _Sig()
+
+        _memory_payload = Bridge._memory_payload
+
+    md = _MemBridge()
+    Bridge.deliverMemoryData(
+        md, json.dumps({"memories": [], "stats": {"memories": 0}})
+    )
+    payload = json.loads(md.memoryData.emits[-1][0])
+    assert payload["op"] == "list", payload
+    Bridge.deliverMemoryData(md, json.dumps({"query": "x", "memories": []}))
+    payload = json.loads(md.memoryData.emits[-1][0])
+    assert payload["op"] == "search", payload
+
+    print("[OK] bridge izleme olayları self-test geçti.")
+
+
+if __name__ == "__main__":
+    _self_test()
 

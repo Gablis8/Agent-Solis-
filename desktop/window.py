@@ -54,6 +54,12 @@ class MainWindow(QMainWindow):
             logger.debug("Failed to notify viewport resize: %s", type(e).__name__)
 
     def closeEvent(self, event):
+        # Kota beklemesindeki sohbet thread'i varsa iptal et; yoksa QThreadPool
+        # bekleyen thread yüzünden uygulama kapanışta takılabilir.
+        try:
+            self.bridge.cancelWaiting()
+        except Exception as e:
+            logger.debug("cancelWaiting failed: %s", type(e).__name__)
         self.bridge.stopTerminals()
         self.view.stop()
         QTimer.singleShot(0, lambda: self.view.setHtml("<html><body></body></html>"))

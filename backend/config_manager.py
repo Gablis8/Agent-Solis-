@@ -203,3 +203,68 @@ def set_groq_model(model):
     if not m: return False
     c['groq_model']=m
     return save_config(c)
+
+
+# --- Kalıcı hafıza (MEMORY FAZ 1) -------------------------------------------
+
+MEMORY_DB_FILE = "memory.db"
+
+
+def get_memory_db_path():
+    """Kalıcı hafıza veritabanı yolu (uygulama verisi klasöründe)."""
+    return os.path.join(APP_DATA_DIR, MEMORY_DB_FILE)
+
+
+def memory_enabled():
+    """Kalıcı hafıza açık mı? (varsayılan: açık)"""
+    config = load_config()
+    return bool(config.get("memory_enabled", True))
+
+
+def set_memory_enabled(flag):
+    config = load_config()
+    config["memory_enabled"] = bool(flag)
+    return save_config(config)
+
+
+# --- Anlamsal arama + bakım (MEMORY FAZ 3) -----------------------------------
+
+EMBEDDING_MODEL = "gemini-embedding-001"
+
+
+def get_embedding_model():
+    """Gemini embedding modeli (anlamsal arama). Değişirse vektörler yeniden üretilir."""
+    config = load_config()
+    return str(config.get("embedding_model") or EMBEDDING_MODEL)
+
+
+def memory_semantic_enabled():
+    """Anlamsal (embedding) arama açık mı? (VARSAYILAN: KAPALI — kota tasarrufu).
+
+    Kapatıksa yalnızca FTS5/BM25 kullanılır; anılar vektörsüz kalır ve
+    `vec_model` sütunu boş olur. Kullanıcı \"Hatırladıklarım\" panelinden açabilir.
+    """
+    config = load_config()
+    return bool(config.get("memory_semantic_enabled", False))
+
+
+def set_memory_semantic_enabled(flag):
+    config = load_config()
+    config["memory_semantic_enabled"] = bool(flag)
+    return save_config(config)
+
+
+def memory_prune_enabled():
+    """Eski/az kullanılan ham anıları budama etkinliği (VARSAYILAN: KAPALI)."""
+    config = load_config()
+    return bool(config.get("memory_prune_enabled", False))
+
+
+def memory_prune_days():
+    """Budama eşiği: `pinned=0`, `use_count=0` ve bu günden eski anılar silinebilir."""
+    config = load_config()
+    try:
+        days = int(config.get("memory_prune_days", 30))
+    except (TypeError, ValueError):
+        days = 30
+    return max(1, days)
