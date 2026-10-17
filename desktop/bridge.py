@@ -88,6 +88,8 @@ class _Task(QRunnable):
 
 class Bridge(QObject):
     apiKeyResult = Signal(bool, str)
+    # Coklu API anahtar kaydi (6 Gemini + 1 Groq) sonucu.
+    multiKeyResult = Signal(bool, str)
     terminalData = Signal(int, str)
     chatResult = Signal(bool, str)
     reviewApproveResult = Signal(bool, str)
@@ -112,6 +114,20 @@ class Bridge(QObject):
         )
         self._forwarding = False
         self._pending_prompts = []
+
+        # Son startTerminals'da ogrenilen terminal boyutu (proje degisiminde
+        # yeni klasorde cmd'yi ayni boyutla yeniden acmak icin).
+        self._term_size = (80, 24)
+
+        # Proje degisimi sirasinda yolda olan eski isteklerin sonuclarinin
+        # yeni projeye sizmasini engelleyen bayraklar.
+        self._chat_inflight = False
+        self._suppress_chat_result = False
+        self._suppress_forward_result = False
+
+        # Proje nesli (epoch): proje klasoru degistiginde artar. Yolda kalan
+        # ajan gorevleri bu sayaci kontrol edip yeni projeye YAZMAZ.
+        self._project_epoch = 0
 
         # FULL OTONOM MOD (varsayılan açık): bir görev bitince sıradaki adım
         # otomatik üretilir ve gönderilir; TASK_COMPLETE gelince durur.
@@ -148,8 +164,91 @@ class Bridge(QObject):
             return json.dumps({"success": False, "cancelled": True}, ensure_ascii=False)
         return json.dumps(service.set_project_folder(path), ensure_ascii=False)
 
+    @Slot(result=str)
+    def getApiKeys(self):
+        """Setup ekranina gidemeden API yonetimi icin: kayitli anahtarlar."""
+        try:
+            return json.dumps(
+                {
+                    "gemini": config_manager.get_gemini_api_keys(),
+                    "groq": config_manager.get_groq_api_key(),
+                },
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            logger.warning("getApiKeys failed: %s", type(e).__name__)
+            return json.dumps({"gemini": [], "groq": ""}, ensure_ascii=False)
+
+    @Slot(result=str)
+    def switchProjectFolder(self):
+        """UST BAR: proje klasorunu degistir (YENI PROJEYE GECIS).
+
+        Secilen klasor config'e yazilir; sohbet/oturum bellegi sifirlanir,
+        eski git checkpoint'i birakilir ve OpenCode terminali + git islemleri
+        artik YENI klasorde calisir. Hicbir dosya tasima/isleme yapilmaz.
+        """
+        path = QFileDialog.getExistingDirectory(self.parent(), "Proje Klasörünü Seç")
+        if not path:
+            return json.dumps({"success": False, "cancelled": True}, ensure_ascii=False)
+
+        result = service.set_project_folder(path)
+        if not result.get("success"):
+            return json.dumps(result, ensure_ascii=False)
+
+        # Eski projeden tam kopus: git geri-alma noktasi yeni projeye tasinmaz.
+        config_manager.clear_approved_commit()
+
+        # Yolda olan isteklerin sonuclarinin yeni projeye sizmasini engelle
+        # (sadece gercekten bekleyen bir istek varsa bayrak kurulur).
+        self._suppress_forward_result = bool(self._forwarding)
+        self._suppress_chat_result = bool(self._chat_inflight)
+
+        # Yolda kalan gorevler bu sayac degisince gonderim yapmaz.
+        self._project_epoch += 1
+
+        self._reset_project_state()
+
+        folder = config_manager.get_project_folder()
+        term_error = None
+        try:
+            cols, rows = self._term_size
+            self.terminals.start_all(folder, cols=cols, rows=rows)
+        except Exception as e:
+            logger.error("Proje degisiminde terminal yeniden acilamadi: %s", type(e).__name__)
+            term_error = "Yeni klasörde terminal açılamadı."
+
+        self._trace("Yeni proje: %s" % folder, "ok")
+        self._trace("Sohbet ve oturum belleği sıfırlandı.", "info")
+        return json.dumps(
+            {
+                "success": True,
+                "folder": folder,
+                "name": result.get("name", folder),
+                "term_error": term_error,
+            },
+            ensure_ascii=False,
+        )
+
+    def _reset_project_state(self):
+        """Yeni proje icin tum proje-bagli durumu sifirlar ve terminali yeniden kurar."""
+        # 1) Bekleyen ajan gorevini iptal et (await_result BridgeStopped ile biter).
+        self.oc_bridge.stop()
+        self._pending_prompts = []
+        self._forwarding = False
+        # 2) Otonom mod sayaclari + sohbet bellegi.
+        self._auth_steps = 0
+        self._tag_retries = 0
+        self._anchor_tracked = ""
+        self._trace_seq = 0
+        self.chat_session.reset()
+        # 3) Terminali kapat; kopru durumunu temizle (stop_event dahil).
+        self.terminals.stop_all()
+        self.oc_bridge.reset()
+        self._chat_inflight = False
+
     @Slot(int, int)
     def startTerminals(self, cols, rows):
+        self._term_size = (cols or 80, rows or 24)
         folder = config_manager.get_project_folder()
         if not folder or not os.path.isdir(folder):
             self.terminalData.emit(0, "Project folder not found. Please select it again.\r\n")
@@ -170,10 +269,17 @@ class Bridge(QObject):
 
     @Slot(str)
     def chatSend(self, text):
+        self._chat_inflight = True
         self._pool.start(_Task(self.chat_session.send_message, (text,), self, "deliverChatResult"))
 
     @Slot(str)
     def deliverChatResult(self, payload):
+        self._chat_inflight = False
+        if self._suppress_chat_result:
+            # Proje degistirilirken yolda olan eski sohbet sonucu yoksayilir.
+            self._suppress_chat_result = False
+            logger.info("Proje değişimi: bekleyen sohbet sonucu yoksayıldı.")
+            return
         data = json.loads(payload)
         success = bool(data.get("success"))
         if not success:
@@ -360,6 +466,8 @@ class Bridge(QObject):
         görevi/ekranı hâlâ işleyen oturumun ORTASINA girip arabelleği bozamaz.
         """
         payload = build_output_contract(prompt)
+        # Proje nesli: degistiyse bu gorev artik gecersiz, yeni projeye yazma.
+        epoch = self._project_epoch
         # OpenCode hâlâ veri üretiyorsa gönderimi ertele; en fazla
         # IDLE_WAIT_TIMEOUT sn beklenir, aşılırsa uyarıyla devam edilir
         # (sonsuz tıkanmayı engellemek için son çare olarak gönderme).
@@ -369,6 +477,9 @@ class Bridge(QObject):
             timeout=IDLE_WAIT_TIMEOUT,
             quiet=IDLE_QUIET,
         )
+        if epoch != self._project_epoch:
+            self._trace("Proje değişti; bekleyen adım yeni projeye gönderilmedi.", "warn")
+            return {"success": True, "skipped": True}
         if not idle_ok:
             self._trace(
                 "OpenCode %ss içinde boşta duruma geçmedi; gönderime devam ediliyor."
@@ -378,7 +489,7 @@ class Bridge(QObject):
         self.oc_bridge.send(payload, capture=True)
         snap = self.oc_bridge.await_result()
         done = False
-        if snap is not None and snap.output:
+        if snap is not None and snap.output and epoch == self._project_epoch:
             # Son 3-4 adımın sonuçlarını çapa belleğine yaz (sliding context).
             self.chat_session.record_step_result(snap.output)
             # Echo-sleeve: TASK_COMPLETE aramasına echo bölgesini dahil etme
@@ -424,6 +535,12 @@ class Bridge(QObject):
             data = json.loads(payload)
         except Exception:
             data = {}
+        if self._suppress_forward_result:
+            # Proje degisiminde iptal edilen gorevin sonucu yeni projeye
+            # "basarisiz/adim" olarak yansitilmaz.
+            self._suppress_forward_result = False
+            logger.info("Proje değişimi: bekleyen ajan görevi sonucu yoksayıldı.")
+            return
         logger.info("OpenCode görevi tamamlandı: %s", data)
 
         success = bool(data.get("success"))
@@ -567,17 +684,38 @@ class Bridge(QObject):
     def stopTerminals(self):
         self.oc_bridge.stop()
         self.terminals.stop_all()
-    @Slot(str)
-    def saveMultiApiKeys(self, payload):
-        try:
-            import json
-            data = json.loads(payload) if payload else {}
-            gemini_keys = data.get("gemini") or []
-            groq_key = data.get("groq") or ""
-            if isinstance(gemini_keys, str):
-                gemini_keys = [k for k in [gemini_keys.strip()] if k]
-            gemini_keys = [k.strip() for k in gemini_keys if k and k.strip()]
-            groq_key = groq_key.strip() if groq_key else ""
-            self._tasks.start(lambda: service.save_multi_api_keys(gemini_keys=gemini_keys, groq_key=groq_key))
-        except Exception as e:
-            logger.warning("saveMultiApiKeys failed: %s", e)
+    @Slot(str)
+    def saveMultiApiKeys(self, payload):
+        """UST BAR API MODALI: 6 Gemini + 1 Groq anahtarini config'e kaydeder."""
+        try:
+            data = json.loads(payload) if payload else {}
+            gemini_keys = data.get("gemini") or []
+            groq_key = data.get("groq") or ""
+            if isinstance(gemini_keys, str):
+                gemini_keys = [gemini_keys]
+            gemini_keys = [str(k).strip() for k in gemini_keys if k and str(k).strip()]
+            groq_key = str(groq_key).strip()
+            self._pool.start(
+                _Task(
+                    service.save_multi_api_keys,
+                    (gemini_keys, groq_key),
+                    self,
+                    "deliverMultiKeyResult",
+                )
+            )
+        except Exception as e:
+            logger.warning("saveMultiApiKeys failed: %s", type(e).__name__)
+            self.multiKeyResult.emit(False, "Anahtarlar kaydedilemedi.")
+
+    @Slot(str)
+    def deliverMultiKeyResult(self, payload):
+        try:
+            data = json.loads(payload)
+        except Exception:
+            data = {}
+        success = bool(data.get("success"))
+        message = data.get("message") or data.get("error") or ""
+        if success:
+            self._trace("API anahtarları güncellendi.", "ok")
+        self.multiKeyResult.emit(success, message)
+

@@ -62,6 +62,13 @@
 
     <!-- Main application -->
     <section id="screen-main" class="screen" hidden>
+      <header class="topbar">
+        <span class="topbar-brand">AgentSpace</span>
+        <span id="topbar-folder" class="topbar-folder" title=""></span>
+        <span class="topbar-spacer"></span>
+        <button id="topbar-api-btn" class="topbar-btn topbar-btn-accent" type="button" title="Gemini ve Groq API anahtarlarini yonet">API G&#304;R</button>
+        <button id="topbar-folder-btn" class="topbar-btn" type="button" title="Baska bir proje klasorune gec">PROJE KLAS&#304;R&#304; SE&#214;C</button>
+      </header>
       <div class="main-frame">
         <div class="term-col">
           <div class="term-header">
@@ -156,6 +163,42 @@
         </aside>
       </div>
     </section>
+
+    <!-- API yonetim modal (ust bar: API GIR) -->
+    <div id="api-modal" class="modal-overlay" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="api-modal-title">
+        <div class="modal-header">
+          <h2 id="api-modal-title" class="modal-title">API Anahtarlar&#305;</h2>
+          <button id="api-modal-close" class="modal-close" type="button" title="Kapat">&#10005;</button>
+        </div>
+        <div class="modal-body">
+          <div class="modal-section-label">
+            Google Gemini
+            <span class="modal-section-hint">en fazla 6 anahtar &#8212; ilk anahtar aktif kullan&#305;l&#305;r</span>
+          </div>
+          <div class="modal-key-list">
+            <div class="modal-key-row"><span class="modal-key-index">1</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 1 (ana anahtar)" autocomplete="off" spellcheck="false"></div>
+            <div class="modal-key-row"><span class="modal-key-index">2</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 2" autocomplete="off" spellcheck="false"></div>
+            <div class="modal-key-row"><span class="modal-key-index">3</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 3" autocomplete="off" spellcheck="false"></div>
+            <div class="modal-key-row"><span class="modal-key-index">4</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 4" autocomplete="off" spellcheck="false"></div>
+            <div class="modal-key-row"><span class="modal-key-index">5</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 5" autocomplete="off" spellcheck="false"></div>
+            <div class="modal-key-row"><span class="modal-key-index">6</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 6" autocomplete="off" spellcheck="false"></div>
+          </div>
+
+          <div class="modal-section-label">
+            Groq
+            <span class="modal-section-hint">alt i&#351;ler i&#231;in &#8212; bo&#351; b&#305;rak&#305;l&#305;rsa mevcut korunur</span>
+          </div>
+          <input id="groq-key-input" class="field-input" type="password" placeholder="Groq API key" autocomplete="off" spellcheck="false">
+
+          <p id="api-modal-msg" class="modal-msg" hidden></p>
+
+          <div class="modal-actions">
+            <button id="api-modal-save" class="btn btn-primary" type="button">KAYDET</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
   </main>
 

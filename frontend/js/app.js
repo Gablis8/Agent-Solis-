@@ -32,6 +32,21 @@
   var termPasteSend = document.getElementById("term-paste-send");
   var termPasteCancel = document.getElementById("term-paste-cancel");
 
+  // ---------- Ust bar: API / proje klasoru ----------
+
+  var topbarFolder = document.getElementById("topbar-folder");
+  var topbarApiBtn = document.getElementById("topbar-api-btn");
+  var topbarFolderBtn = document.getElementById("topbar-folder-btn");
+
+  var apiModal = document.getElementById("api-modal");
+  var apiModalClose = document.getElementById("api-modal-close");
+  var apiModalSave = document.getElementById("api-modal-save");
+  var apiModalMsg = document.getElementById("api-modal-msg");
+  var geminiKeyInputs = Array.prototype.slice.call(
+    document.querySelectorAll(".gemini-key-input")
+  );
+  var groqKeyInput = document.getElementById("groq-key-input");
+
   var bracketedPaste = {};
   var lastPaste = {};
 
@@ -108,12 +123,26 @@
       folderPath.textContent = name ? name + "  \u2022  " + folder : folder;
       folderPath.title = folder;
       enterAppBtn.disabled = false;
+      setTopbarFolder(folder, name);
     } else {
       currentFolder = "";
       folderStatus.textContent = FOLDER_STATE.pending;
       folderStatus.className = "status-chip status-pending";
       folderPath.textContent = "No folder selected.";
       enterAppBtn.disabled = true;
+    }
+  }
+
+  function setTopbarFolder(folder, name) {
+    if (!topbarFolder) {
+      return;
+    }
+    if (folder) {
+      topbarFolder.textContent = folder;
+      topbarFolder.title = folder;
+    } else {
+      topbarFolder.textContent = "";
+      topbarFolder.title = "";
     }
   }
 
@@ -160,6 +189,157 @@
     hidePasteRow();
     resetReviewPanel();
     initTerminalsIfNeeded();
+  }
+
+  // ---------- Ust bar: API anahtarlari modali ----------
+
+  function setApiModalMsg(text, kind) {
+    if (!apiModalMsg) {
+      return;
+    }
+    if (!text) {
+      apiModalMsg.hidden = true;
+      apiModalMsg.textContent = "";
+      apiModalMsg.className = "modal-msg";
+      return;
+    }
+    apiModalMsg.textContent = text;
+    apiModalMsg.className =
+      "modal-msg " + (kind === "error" ? "modal-error" : "modal-success");
+    apiModalMsg.hidden = false;
+  }
+
+  function prefillApiKeys() {
+    if (!bridge) {
+      return;
+    }
+    bridge.getApiKeys(function (json) {
+      var data = {};
+      try {
+        data = JSON.parse(json);
+      } catch (e) {
+        data = {};
+      }
+      var keys = data.gemini || [];
+      geminiKeyInputs.forEach(function (input, i) {
+        input.value = keys[i] || "";
+      });
+      if (groqKeyInput) {
+        groqKeyInput.value = data.groq || "";
+      }
+    });
+  }
+
+  function openApiModal() {
+    if (!apiModal) {
+      return;
+    }
+    setApiModalMsg("", "");
+    prefillApiKeys();
+    apiModal.hidden = false;
+    var first = geminiKeyInputs[0];
+    if (first) {
+      first.focus();
+    }
+  }
+
+  function closeApiModal() {
+    if (!apiModal) {
+      return;
+    }
+    apiModal.hidden = true;
+    setApiModalMsg("", "");
+  }
+
+  function saveApiKeys() {
+    if (!bridge) {
+      return;
+    }
+    var geminiKeys = geminiKeyInputs
+      .map(function (input) {
+        return (input.value || "").trim();
+      })
+      .filter(function (k) {
+        return k.length > 0;
+      });
+    var groqKey = groqKeyInput ? (groqKeyInput.value || "").trim() : "";
+
+    if (geminiKeys.length === 0 && !groqKey) {
+      setApiModalMsg("En az bir Gemini API anahtar\u0131 girin.", "error");
+      return;
+    }
+
+    apiModalSave.disabled = true;
+    apiModalSave.textContent = "Kaydediliyor...";
+    setApiModalMsg("", "");
+    bridge.saveMultiApiKeys(
+      JSON.stringify({ gemini: geminiKeys, groq: groqKey })
+    );
+  }
+
+  function onMultiKeyResult(success, message) {
+    if (apiModalSave) {
+      apiModalSave.disabled = false;
+      apiModalSave.textContent = "KAYDET";
+    }
+    if (success) {
+      setApiModalMsg(message || "Kaydedildi.", "success");
+      setTimeout(function () {
+        closeApiModal();
+      }, 700);
+    } else {
+      setApiModalMsg(message || "Anahtarlar kaydedilemedi.", "error");
+    }
+  }
+
+  // ---------- Ust bar: proje klasoru degistir (YENI PROJE) ----------
+
+  function switchProjectFolder() {
+    if (!bridge || !topbarFolderBtn) {
+      return;
+    }
+    topbarFolderBtn.disabled = true;
+    bridge.switchProjectFolder(function (resJson) {
+      topbarFolderBtn.disabled = false;
+      var data = {};
+      try {
+        data = JSON.parse(resJson);
+      } catch (e) {
+        data = {};
+      }
+      if (!data || data.cancelled) {
+        return;
+      }
+      if (!data.success) {
+        appendMessage("ai", "Proje klas\u00f6r\u00fc de\u011fi\u015ftirilemedi: " + (data.error || "bilinmeyen hata"), true);
+        return;
+      }
+
+      // Yeni proje: sohbet gecmisi ve panel temizlenir, terminal yenilenir.
+      currentFolder = data.folder;
+      setTopbarFolder(data.folder, data.name);
+      if (chatMessages) {
+        chatMessages.innerHTML = "";
+      }
+      resetReviewPanel();
+      appendTrace("Yeni proje klas\u00f6r\u00fc: " + data.folder, "ok");
+      if (data.term_error) {
+        appendMessage("ai", data.term_error, true);
+      }
+      var term = terminals[1];
+      if (term && term.clear) {
+        try {
+          term.clear();
+        } catch (e) {
+          /* ignore */
+        }
+      }
+      appendMessage(
+        "ai",
+        "Yeni proje klas\u00f6r\u00fc se\u00e7ildi: " + data.folder +
+          "\nOpenCode terminali ve git i\u015flemleri art\u0131k bu klas\u00f6rde \u00e7al\u0131\u015f\u0131yor."
+      );
+    });
   }
 
   // ---------- Terminal paste support ----------
@@ -673,6 +853,30 @@
   });
   selectFolderBtn.addEventListener("click", selectFolder);
   enterAppBtn.addEventListener("click", continueToApp);
+  if (topbarApiBtn) {
+    topbarApiBtn.addEventListener("click", openApiModal);
+  }
+  if (topbarFolderBtn) {
+    topbarFolderBtn.addEventListener("click", switchProjectFolder);
+  }
+  if (apiModalClose) {
+    apiModalClose.addEventListener("click", closeApiModal);
+  }
+  if (apiModalSave) {
+    apiModalSave.addEventListener("click", saveApiKeys);
+  }
+  if (apiModal) {
+    apiModal.addEventListener("click", function (ev) {
+      if (ev.target === apiModal) {
+        closeApiModal();
+      }
+    });
+  }
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && apiModal && !apiModal.hidden) {
+      closeApiModal();
+    }
+  });
   if (termPasteBtn) {
     termPasteBtn.addEventListener("click", function () {
       pasteFromClipboard(1);
@@ -744,6 +948,7 @@
     window.agentBridge = bridge;
     window.agentTerms = terminals;
     bridge.apiKeyResult.connect(onApiKeyResult);
+    bridge.multiKeyResult.connect(onMultiKeyResult);
     bridge.terminalData.connect(onTerminalData);
     bridge.chatResult.connect(onChatResult);
     bridge.reviewApproveResult.connect(onReviewApprove);
@@ -762,6 +967,19 @@
         setupState = "FIRST_RUN";
       }
       routeByState(setupState);
+      if (setupState === "READY") {
+        // Ust barda aktif proje klasoru gorunsun.
+        bridge.getWorkspaceStatus(function (statusJson) {
+          try {
+            var ws = JSON.parse(statusJson);
+            if (ws && ws.configured && ws.folder) {
+              setTopbarFolder(ws.folder);
+            }
+          } catch (e) {
+            /* ignore */
+          }
+        });
+      }
     });
   });
 })();

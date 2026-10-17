@@ -97,11 +97,47 @@ def get_review_status():
     }
 
 def save_multi_api_keys(gemini_keys=None, groq_key=None):
+    """Upsuz API modalindan gelen 6 Gemini + 1 Groq anahtarini kaydeder.
+
+    - Gemini listesi VERILMEDIGI surece mevcut listeye dokunulmaz.
+    - Groq alan BOS birakilirsa mevcut Groq anahtari korunur.
+    """
+    gk = []
+    for k in (gemini_keys or []):
+        if not k:
+            continue
+        ks = str(k).strip()
+        if len(ks) > 10:
+            gk.append(ks)
+    gq = (groq_key or "").strip()
+
+    if not gk and not gq:
+        return {
+            "success": False,
+            "error": "En az bir Google Gemini API anahtarı girin.",
+        }
+
     try:
-        from backend import config_manager
-        config_manager.save_gemini_api_keys(gemini_keys or [])
-        config_manager.save_groq_api_key(groq_key or "")
-        return {"success": True}
+        if gk:
+            if not config_manager.save_gemini_api_keys(gk):
+                return {"success": False, "error": "Ayarlar dosyasına yazılamadı."}
+            config_manager.mark_gemini_configured()
+        if gq:
+            if not config_manager.save_groq_api_key(gq):
+                return {"success": False, "error": "Ayarlar dosyasına yazılamadı."}
     except Exception as e:
         logger.warning("save_multi_api_keys failed: %s", e)
         return {"success": False, "error": str(e)}
+
+    parts = []
+    if gk:
+        parts.append("%d Gemini anahtarı" % len(gk))
+    if gq:
+        parts.append("1 Groq anahtarı")
+    return {
+        "success": True,
+        "message": "Kaydedildi: " + " + ".join(parts) + ".",
+        "gemini_count": len(gk),
+        "groq_saved": bool(gq),
+    }
+

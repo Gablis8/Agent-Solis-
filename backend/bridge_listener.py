@@ -673,6 +673,12 @@ class OpenCodeBridge:
             self._orch.resume()
 
     def reset(self) -> None:
+        """Kopru durumunu sifirlar (proje degisimi / yeni oturum icin).
+
+        stop() sonrasi cagrilirsa _stop_event de temizlenir; aksi halde sonraki
+        wait_until_idle()/await_result() hemen BridgeStopped firlatir ve yeni
+        projede hicbir gorev calismaz.
+        """
         with self._lock:
             self._captured = ""
             self._marker_event.clear()
@@ -681,6 +687,13 @@ class OpenCodeBridge:
             self.last_prompt = ""
             self.last_step = None
             self.last_execution = None
+            self._busy = False
+            self._bracketed = False
+            self._sleeve_len = 0
+            self._sleeve_warned = False
+        self._manual_capture = ""
+        self._manual_success = None
+        self._stop_event.clear()
         if self._orch is not None and hasattr(self._orch, "reset"):
             self._orch.reset()
         self._log("BRIDGE RESET")
