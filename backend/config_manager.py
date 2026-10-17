@@ -164,7 +164,6 @@ def set_autonomous_mode(mode):
     config["autonomous_mode"] = mode
     return save_config(config)
 GROQ_MODEL_DEFAULT = 'openai/gpt-oss-120b'
-GROQ_MODEL_DEFAULT = 'openai/gpt-oss-120b'
 def save_gemini_api_keys(keys):
     c=load_config(); cl=[]
     for k in (keys or []):
@@ -203,6 +202,48 @@ def set_groq_model(model):
     if not m: return False
     c['groq_model']=m
     return save_config(c)
+
+
+# --- Groq yonlendirme (kucuk isler Groq, kritik prompt Gemini) ---------------
+
+def groq_routing_enabled():
+    """Kucuk/arka plan isteklerini Groq'a yonlendirme acik mi? (varsayilan: acik).
+
+    Etkin olmasi icin ayrica bir Groq anahtari gerekir (bkz. llm_router.available).
+    Kapaliysa / anahtar yoksa sistem eskisi gibi yalnizca Gemini kullanir.
+    """
+    config = load_config()
+    return bool(config.get("groq_routing_enabled", True))
+
+
+def set_groq_routing_enabled(flag):
+    config = load_config()
+    config["groq_routing_enabled"] = bool(flag)
+    return save_config(config)
+
+
+def groq_distill_enabled():
+    """Adim damitmasi (yapisal JSON) Groq'a gitsin mi? (varsayilan: acik)."""
+    config = load_config()
+    return bool(config.get("groq_distill_enabled", True))
+
+
+def set_groq_distill_enabled(flag):
+    config = load_config()
+    config["groq_distill_enabled"] = bool(flag)
+    return save_config(config)
+
+
+def groq_triage_enabled():
+    """Sohbet triyajı (casual mesajlar Groq'a) acik mi? (varsayilan: acik)."""
+    config = load_config()
+    return bool(config.get("groq_triage_enabled", True))
+
+
+def set_groq_triage_enabled(flag):
+    config = load_config()
+    config["groq_triage_enabled"] = bool(flag)
+    return save_config(config)
 
 
 # --- Kalıcı hafıza (MEMORY FAZ 1) -------------------------------------------

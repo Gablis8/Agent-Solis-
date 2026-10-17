@@ -40,7 +40,7 @@ import threading
 from collections import deque
 from typing import Optional
 
-from backend import config_manager, memory_embedder, memory_store
+from backend import config_manager, llm_router, memory_embedder, memory_store
 from backend.gemini_client import generate_chat_response
 
 logger = logging.getLogger(__name__)
@@ -78,6 +78,19 @@ _DISTILL_SYSTEM = (
     "- decisions: alınan kalıcı kararlar (kısa gerekçesiyle). En fazla 5.\n"
     "- next_steps: sıradaki adımlar (kısa). En fazla 5.\n"
     "- Emin olmadığın şeyi uydurma; bir liste boş olabilir."
+)
+
+# G2: Casual (Groq) sohbet istemi — ASLA kodlama görev promptu üretmez.
+_CASUAL_SYSTEM = (
+    "Sen AgentSpace'in kisa sohbet asistanisin. Sadece dogal, kisa, yardimci "
+    "konusursun.\n"
+    "ASLA aciklamali bir kodlama görev promptu üretme ve ASLA "
+    "[AGENTSPACE_PROMPT] etiketini KULLANMA.\n"
+    "Kullanıcı bir programlama değişikliği/özellik istiyorsa bunu tekrarlayıp "
+    "kibarca 'Devam edelim, sıradaki adıma geç.' de; detaylı görevi sistem "
+    "zaten hazırlar.\n"
+    "Cevapların 1-3 cümle olsun. Selam, minnettarlık ve küçük sorular için "
+    "sıcak ve kısa yanıt ver."
 )
 
 
@@ -804,12 +817,17 @@ class ChatSession:
         return {"success": True, "text": "🧠 Bilinmeyen komut.", "local_command": True}
 
     def distill_step(self, output_text):
-        """Tamamlanan bir adımın çıktısını Gemini ile damıtıp kalıcı hafızaya yazar.
+        """Tamamlanan bir adımın çıktısını damıtıp kalıcı hafızaya yazar.
+
+        GROQ YÖNLENDİRME (G1): damıtma KÜÇÜK/arka plan işidir → önce **Groq**
+        denenir (bkz. llm_router.distill). Groq kapalı/anahtar yok/hata/JSON
+        bozuksa **Gemini** fallback'i (`critical=False`) devreye girer; yani
+        akış hiçbir koşulda durmaz.
 
         Kritik OLMAYAN tek JSON çağrısı (`critical=False`): kota darsa hiç beklemez,
         akışı durdurmaz; atlanan damıtma sonraki adımda tekrar denenir.
         Dönen sözlük bridge trace'i içindir:
-            {"success": bool, "skipped": bool, "reason": str,
+            {"success": bool, "skipped": bool, "reason": str, "provider": str,
              "facts": N, "decisions": N, "next_steps": N, "brief": bool}
         """
         if self._memory is None or self._project_id is None:
@@ -843,14 +861,24 @@ class ChatSession:
             {"role": "user", "content": user_prompt},
         ]
 
-        result = generate_chat_response(messages, critical=False)
-        if not result.get("success"):
-            reason = "quota" if result.get("skipped") else "error"
-            return {"success": False, "skipped": True, "reason": reason}
+        # --- Sağlayıcı seçimi: önce Groq (küçük iş), olmazsa Gemini fallback. ---
+        data = None
+        provider = "gemini"
+        if llm_router.available() and config_manager.groq_distill_enabled():
+            groq_result = llm_router.distill(messages)
+            if groq_result.get("success"):
+                data = _extract_json(groq_result.get("text", ""))
+                if data:
+                    provider = "groq"
 
-        data = _extract_json(result.get("text", ""))
-        if not data:
-            return {"success": False, "skipped": True, "reason": "parse"}
+        if data is None:
+            result = generate_chat_response(messages, critical=False)
+            if not result.get("success"):
+                reason = "quota" if result.get("skipped") else "error"
+                return {"success": False, "skipped": True, "reason": reason}
+            data = _extract_json(result.get("text", ""))
+            if not data:
+                return {"success": False, "skipped": True, "reason": "parse"}
 
         brief_update = (data.get("brief_update") or "").strip()
         step_title = (data.get("step_title") or "").strip()
@@ -882,6 +910,7 @@ class ChatSession:
             "success": True,
             "skipped": False,
             "reason": "",
+            "provider": provider,
             "facts": len(facts),
             "decisions": len(decisions),
             "next_steps": len(next_steps),
@@ -952,11 +981,42 @@ class ChatSession:
         # Kalıcı hafıza: kullanıcı mesajı (ilk prompt/hedef değişimi -> pinned intent).
         self._persist_user(text, is_new_intent)
 
-        messages = self._build_request_messages()
-        pack_info = dict(self._last_pack_info)
-        result = generate_chat_response(messages, on_event=self._on_event)
-        if isinstance(result, dict) and pack_info.get("injected"):
-            result["memory"] = pack_info
+        # ---- G2: SOHBET TRIYAJI (hibrit) ----
+        # Küçük/casual istek -> Groq (Gemini kotasını prompt üretimine saklar),
+        # görev/devam/teknik mesaj -> Gemini. Groq kullanılamazsa zaten "task"
+        # döner ve akış aynen eskisi gibi Gemini ile devam eder.
+        provider = "gemini"
+        route = "task"
+        result = None
+
+        if llm_router.available() and config_manager.groq_triage_enabled():
+            with self._lock:
+                has_anchor = bool(self._anchor_goal)
+                has_steps = bool(self._step_results)
+            route = llm_router.classify(
+                text, has_anchor=has_anchor, has_step_results=has_steps
+            )
+            if route == "chat":
+                casual = llm_router.answer_casual(self._build_casual_messages())
+                if casual.get("success"):
+                    result = casual
+                    provider = "groq"
+                    self._emit_route_event("groq")
+                else:
+                    route = "task"
+                    self._emit_route_event("gemini-fallback")
+
+        if result is None:
+            messages = self._build_request_messages()
+            pack_info = dict(self._last_pack_info)
+            result = generate_chat_response(messages, on_event=self._on_event)
+            if pack_info.get("injected"):
+                result["memory"] = pack_info
+            provider = "gemini"
+
+        if isinstance(result, dict):
+            result["provider"] = provider
+            result["route"] = route
 
         if result.get("success"):
             reply = result.get("text", "")
@@ -964,6 +1024,36 @@ class ChatSession:
                 self._recent.append({"role": "assistant", "content": reply})
             self._persist_reply(reply)
         return result
+
+    def _emit_route_event(self, provider: str) -> None:
+        """Yonlendirme izi (Groq/Gemini) — hatalar sessizce yutulur."""
+        if self._on_event is None:
+            return
+        try:
+            self._on_event({"type": "groq_route", "provider": provider})
+        except Exception:
+            pass
+
+    def _build_casual_messages(self):
+        """Casual (Groq) yolu icun HAFIF mesaj listesi.
+
+        Orchestrator SYSTEM_PROMPT VERILMEZ (Groq kodlama promptu üretmemeli);
+        yalnizca kisa sohbet baglami + kullanici mesajlari gider.
+        """
+        with self._lock:
+            anchor = (self._anchor_goal or "").strip()
+            recent = [
+                {"role": m.get("role", "user"), "content": m.get("content", "")}
+                for m in self._recent
+                if m.get("content")
+            ]
+        system = _CASUAL_SYSTEM
+        if anchor:
+            system += (
+                "\n\nKULLANICININ ANA HEDEFI (sadece baglam, GOREV URETME):\n"
+                + anchor[:400]
+            )
+        return [{"role": "system", "content": system}] + recent
 
     def _memory_pack(self):
         """Gemini'ye system rolünde verilecek "HAFIZA / PROJE DURUMU" bloğunu üretir.
@@ -1068,6 +1158,13 @@ def _self_test() -> None:
     from backend.prompt_detector import AGENT_PROMPT_START, extract_agent_prompt
 
     failures = 0
+
+    # Testler GERÇEK config'ten bağımsız olmalı: aksi halde kullanıcının Groq
+    # anahtarı girilmişse "merhaba" gerçek ağa gider. Triyajı kapatıp eski
+    # (yalnızca Gemini) yolu deterministik hale getiriyoruz; G2 bölümü kendi
+    # sahte `available()`'ını kullanır.
+    _o_avail_global = llm_router.available
+    llm_router.available = lambda: False
 
     # 1) Devam komutu tespiti.
     cases = [
@@ -1319,6 +1416,9 @@ def _self_test() -> None:
     _pack_db = _os.path.join(_pack_tmp, "pack_memory.db")
     _pack_proj = _os.path.join(_pack_tmp, "ProjeP")
     memory_store.reset_for_tests(_pack_db)
+    _orig_router_available = llm_router.available
+    _orig_router_distill = llm_router.distill
+    _orig_distill_flag = config_manager.groq_distill_enabled
     try:
         captured = {}
 
@@ -1365,8 +1465,13 @@ def _self_test() -> None:
             assert critical is False, "damıtma kritik OLMAMALI (sonsuz beklememeli)"
             return {"success": True, "text": json.dumps(distill_payload)}
 
+        # G1: Gemini yolunu test etmek için Groq yönlendirmesi KAPATILIR.
+        llm_router.available = lambda: False
         globals()["generate_chat_response"] = _fake_distill
         rep = s1.distill_step("FAZ 1 tamamlandı: main.py oluşturuldu")
+        if rep.get("provider") != "gemini":
+            failures += 1
+            print(f"[distill] FAIL: Gemini yolu provider='gemini' olmalı: {rep}")
         if not rep.get("success") or rep.get("facts") != 1 or rep.get("decisions") != 1:
             failures += 1
             print(f"[distill] FAIL: damıtma sonucu beklenmedik: {rep}")
@@ -1409,8 +1514,46 @@ def _self_test() -> None:
         if not rep3.get("skipped") or rep3.get("reason") != "quota":
             failures += 1
             print(f"[distill] FAIL: kota durumu 'quota' skipped olmalı: {rep3}")
+
+        # G1: Groq yönlendirme — başarılı Groq -> Gemini HİÇ çağrılmamalı.
+        gemini_calls = {"n": 0}
+
+        def _fake_gemini_count(messages, on_event=None, model=None, critical=True):
+            gemini_calls["n"] += 1
+            return {"success": True, "text": json.dumps(distill_payload)}
+
+        globals()["generate_chat_response"] = _fake_gemini_count
+        llm_router.available = lambda: True
+        config_manager.groq_distill_enabled = lambda: True
+        llm_router.distill = lambda messages: {
+            "success": True,
+            "provider": "groq",
+            "text": json.dumps(distill_payload),
+        }
+        before = gemini_calls["n"]
+        rep_g = s1.distill_step("Groq ile damıtılan adım")
+        if not rep_g.get("success") or rep_g.get("provider") != "groq":
+            failures += 1
+            print(f"[distill] FAIL: Groq yolu provider='groq' olmalı: {rep_g}")
+        if gemini_calls["n"] != before:
+            failures += 1
+            print("[distill] FAIL: Groq başarılıyken Gemini çağrıldı")
+
+        # G1: Groq başarısız -> Gemini fallback (provider='gemini').
+        llm_router.distill = lambda messages: {
+            "success": False,
+            "provider": "groq",
+            "error": "groq-error",
+        }
+        rep_gf = s1.distill_step("Groq başarısız adım")
+        if not rep_gf.get("success") or rep_gf.get("provider") != "gemini":
+            failures += 1
+            print(f"[distill] FAIL: Groq başarısız -> Gemini fallback beklenir: {rep_gf}")
     finally:
         globals()["generate_chat_response"] = _orig_gen
+        llm_router.available = _orig_router_available
+        llm_router.distill = _orig_router_distill
+        config_manager.groq_distill_enabled = _orig_distill_flag
         memory_store.reset_for_tests()
 
     # 8) MEMORY FAZ 3: yerel komutlar Gemini'ye GİTMEZ + panel API + hibrit sorgu.
@@ -1521,11 +1664,117 @@ def _self_test() -> None:
         globals()["generate_chat_response"] = _orig_gen
         memory_store.reset_for_tests()
 
+    # 9) G2: SOHBET TRIYAJI — casual -> Groq, görev -> Gemini, zarif bozulma.
+    _g2_tmp = tempfile.mkdtemp(prefix="agentspace_chat_g2_")
+    _g2_db = _os.path.join(_g2_tmp, "g2_memory.db")
+    _g2_proj = _os.path.join(_g2_tmp, "ProjeG2")
+    memory_store.reset_for_tests(_g2_db)
+    _o_avail = llm_router.available
+    _o_classify = llm_router.classify
+    _o_answer = llm_router.answer_casual
+    _o_triage = config_manager.groq_triage_enabled
+    try:
+        counts = {"gemini": 0, "groq": 0}
+
+        def _fake_gemini_route(messages, on_event=None, model=None, critical=True):
+            counts["gemini"] += 1
+            return {"success": True, "text": "GEMINI-CEVAP"}
+
+        globals()["generate_chat_response"] = _fake_gemini_route
+        llm_router.available = lambda: True
+        config_manager.groq_triage_enabled = lambda: True
+
+        def _fake_casual(messages):
+            counts["groq"] += 1
+            assert messages and messages[0]["role"] == "system", "casual system istemi olmalı"
+            assert SYSTEM_PROMPT not in messages[0]["content"], "ORCHESTRATOR istemi Groq'a GİTMEMELİ"
+            return {"success": True, "text": "GROQ-CEVAP", "provider": "groq"}
+
+        llm_router.answer_casual = _fake_casual
+
+        g2 = ChatSession(project_path=_g2_proj)
+
+        # (a) casual mesaj -> Groq (Gemini HİÇ çağrılmamalı).
+        llm_router.classify = lambda t, has_anchor=False, has_step_results=False: "chat"
+        rg = g2.send_message("merhaba")
+        if rg.get("provider") != "groq" or rg.get("route") != "chat":
+            failures += 1
+            print(f"[g2] FAIL: casual mesaj Groq'a gitmeli: {rg}")
+        if counts["groq"] != 1 or counts["gemini"] != 0:
+            failures += 1
+            print(f"[g2] FAIL: casual yolda Gemini çağrıldı: {counts}")
+
+        # (b) görev mesajı -> Gemini (Groq çağrılmamalı).
+        llm_router.classify = lambda t, has_anchor=False, has_step_results=False: "task"
+        rt = g2.send_message("bana bir web sitesi yap")
+        if rt.get("provider") != "gemini" or rt.get("route") != "task":
+            failures += 1
+            print(f"[g2] FAIL: görev mesajı Gemini'ye gitmeli: {rt}")
+        if counts["gemini"] != 1 or counts["groq"] != 1:
+            failures += 1
+            print(f"[g2] FAIL: görev yolda sayılar beklenmedik: {counts}")
+
+        # (c) Groq casual başarısız -> Gemini fallback (akış kırılmaz).
+        llm_router.classify = lambda t, has_anchor=False, has_step_results=False: "chat"
+        llm_router.answer_casual = lambda messages: {
+            "success": False,
+            "provider": "groq",
+            "error": "groq-error",
+        }
+        rf = g2.send_message("teşekkürler")
+        if rf.get("provider") != "gemini":
+            failures += 1
+            print(f"[g2] FAIL: Groq hatasında Gemini fallback beklenir: {rf}")
+        if counts["gemini"] != 2:
+            failures += 1
+            print(f"[g2] FAIL: fallback Gemini çağrısı olmadı: {counts}")
+
+        # (d) EMNİYET AĞI: Groq casual yolu görev etiketi üretirse -> Gemini'ye düş.
+        llm_router.answer_casual = lambda messages: {
+            "success": False,
+            "provider": "groq",
+            "error": "groq-produced-task",
+        }
+        ra = g2.send_message("bir login sayfası ekle")
+        if ra.get("provider") != "gemini":
+            failures += 1
+            print(f"[g2] FAIL: emniyet ağı Gemini'ye düşürmeli: {ra}")
+        if counts["gemini"] != 3:
+            failures += 1
+            print(f"[g2] FAIL: emniyet ağı fallback çağrısı olmadı: {counts}")
+
+        # (e) Groq/KAPI kapalı -> hiç triyaj yok, aynen Gemini (eski davranış).
+        llm_router.available = lambda: False
+        llm_router.classify = (
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("classify ÇAĞRILMAMALI"))
+        )
+        rc = g2.send_message("merhaba tekrar")
+        if rc.get("provider") != "gemini" or rc.get("route") != "task":
+            failures += 1
+            print(f"[g2] FAIL: Groq kapalıyken Gemini/task beklenir: {rc}")
+
+        # (f) Triyaj kapalı -> classify HİÇ çağrılmaz.
+        llm_router.available = lambda: True
+        config_manager.groq_triage_enabled = lambda: False
+        rd = g2.send_message("merhaba yine")
+        if rd.get("provider") != "gemini":
+            failures += 1
+            print(f"[g2] FAIL: triyaj kapalıyken Gemini beklenir: {rd}")
+    finally:
+        globals()["generate_chat_response"] = _orig_gen
+        llm_router.available = _o_avail
+        llm_router.classify = _o_classify
+        llm_router.answer_casual = _o_answer
+        config_manager.groq_triage_enabled = _o_triage
+        memory_store.reset_for_tests()
+
+    llm_router.available = _o_avail_global
+
     if failures:
         raise SystemExit(f"chat_service self-test FAIL (hata sayısı={failures})")
     print(
         "[OK] chat_service self-test: çapa + kayar pencere + kalıcı hafıza "
-        "(Faz 1+2+3) geçti."
+        "(Faz 1+2+3) + Groq triyajı (G2) geçti."
     )
 
 if __name__ == "__main__":

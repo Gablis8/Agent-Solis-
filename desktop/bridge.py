@@ -423,6 +423,15 @@ class Bridge(QObject):
             )
         elif etype == "cancelled":
             self._trace("🚫 Kota beklemesi iptal edildi.", "warn")
+        elif etype == "groq_route":
+            if event.get("provider") == "groq":
+                self._trace(
+                    "🧭 Küçük istek → Groq (Gemini kotası korundu).", "ok"
+                )
+            elif event.get("provider") == "gemini-fallback":
+                self._trace(
+                    "↩ Groq kullanılamadı → istek Gemini'ye düştü.", "info"
+                )
 
     @Slot()
     def cancelWaiting(self):
