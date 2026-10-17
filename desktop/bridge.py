@@ -567,3 +567,17 @@ class Bridge(QObject):
     def stopTerminals(self):
         self.oc_bridge.stop()
         self.terminals.stop_all()
+    @Slot(str)
+    def saveMultiApiKeys(self, payload):
+        try:
+            import json
+            data = json.loads(payload) if payload else {}
+            gemini_keys = data.get("gemini") or []
+            groq_key = data.get("groq") or ""
+            if isinstance(gemini_keys, str):
+                gemini_keys = [k for k in [gemini_keys.strip()] if k]
+            gemini_keys = [k.strip() for k in gemini_keys if k and k.strip()]
+            groq_key = groq_key.strip() if groq_key else ""
+            self._tasks.start(lambda: service.save_multi_api_keys(gemini_keys=gemini_keys, groq_key=groq_key))
+        except Exception as e:
+            logger.warning("saveMultiApiKeys failed: %s", e)

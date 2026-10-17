@@ -4,7 +4,7 @@ import time
 
 from google import genai
 
-from backend import config_manager
+from backend import config_manager, gemini_key_pool
 
 logger = logging.getLogger(__name__)
 
@@ -212,3 +212,50 @@ def generate_chat_response(messages, model=None):
                 "error": _friendly_error(e),
             }
         return {"success": False, "error": _friendly_error(e)}
+
+def _is_quota_or_rate_error(exc):
+    code = getattr(exc, "code", None)
+    details = str(getattr(exc, "details", "") or "")
+    s = (str(exc) + " " + details).lower()
+    if code == 429:
+        return True
+    for k in ("quotaexceeded", "rateexceeded", "resourceexhausted", "insufficient_quota", "quota exceeded", "rate limit", "resource exhausted"):
+        if k in s:
+            return True
+    return False
+
+
+def generate_chat_response_with_pool(messages, model=None):
+    if not messages:
+        return {"success": False, "error": "No messages to send."}
+    pool = gemini_key_pool.get_pool()
+    keys = pool._keys() if hasattr(pool, "_keys") else []
+    total = len(keys) or (1 if config_manager.get_gemini_api_key() else 0)
+    attempts_all = []
+    last_err = None
+    for _ in range(max(1, total) if total else 1):
+        key = pool.get_next_key()
+        if not key:
+            break
+        try:
+            client = genai.Client(api_key=key)
+            contents, system_instruction = _build_contents(messages)
+            call = _generate_with_retry(client, model or config_manager.get_model(), contents, system_instruction=system_instruction)
+            attempts_all.extend(call.get("attempts", []))
+            if call.get("ok"):
+                pool.mark_ok(key)
+                return {"success": True, "text": call["response"].text, "requests": len(attempts_all), "statuses": _statuses(attempts_all)}
+            last_err = call.get("error")
+            if _is_quota_or_rate_error(last_err):
+                pool.mark_rate_limited(key, 90)
+                continue
+            break
+        except Exception as e:
+            last_err = e
+            if _is_quota_or_rate_error(e):
+                pool.mark_rate_limited(key, 90)
+                continue
+            break
+    if last_err:
+        return {"success": False, "error": _friendly_error(last_err), "requests": len(attempts_all), "statuses": _statuses(attempts_all)}
+    return {"success": False, "error": "No available Gemini API key"}

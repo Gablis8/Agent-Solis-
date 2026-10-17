@@ -1,4 +1,4 @@
-import logging
+﻿import logging
 import os
 
 from backend import config_manager
@@ -66,7 +66,7 @@ def review_approve():
 
     folder = config_manager.get_project_folder()
     if not folder or not os.path.isdir(folder):
-        return {"success": False, "error": "Project Folder seçilmemiş."}
+        return {"success": False, "error": "Project Folder seÃ§ilmemiÅŸ."}
     return create_checkpoint(folder)
 
 
@@ -76,16 +76,16 @@ def review_reject_feedback(feedback):
 
     feedback = (feedback or "").strip()
     if not feedback:
-        return {"success": False, "error": "Feedback boş olamaz."}
+        return {"success": False, "error": "Feedback boÅŸ olamaz."}
 
     folder = config_manager.get_project_folder()
     if not folder or not os.path.isdir(folder):
-        return {"success": False, "error": "Project Folder seçilmemiş."}
+        return {"success": False, "error": "Project Folder seÃ§ilmemiÅŸ."}
 
     rollback_result = rollback_to_checkpoint(folder)
     if not rollback_result["success"]:
         logger.warning("Rollback failed before fix prompt: %s", rollback_result.get("error"))
-        return {"success": False, "error": "Geri alma başarısız: " + rollback_result.get("error", "Bilinmeyen hata")}
+        return {"success": False, "error": "Geri alma baÅŸarÄ±sÄ±z: " + rollback_result.get("error", "Bilinmeyen hata")}
 
     return generate_fix_prompt(feedback)
 
@@ -95,3 +95,13 @@ def get_review_status():
     return {
         "approved": approved if approved.get("hash") else None,
     }
+
+def save_multi_api_keys(gemini_keys=None, groq_key=None):
+    try:
+        from backend import config_manager
+        config_manager.save_gemini_api_keys(gemini_keys or [])
+        config_manager.save_groq_api_key(groq_key or "")
+        return {"success": True}
+    except Exception as e:
+        logger.warning("save_multi_api_keys failed: %s", e)
+        return {"success": False, "error": str(e)}

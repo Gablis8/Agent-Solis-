@@ -1,0 +1,1 @@
+Evet, full Gemini ile çalıştı. ChatService poolu henüz kullanmıyor; Groq entegrasyonu da yapılmadı.

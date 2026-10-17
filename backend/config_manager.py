@@ -1,4 +1,4 @@
-import os
+﻿import os
 import json
 import logging
 
@@ -163,3 +163,43 @@ def set_autonomous_mode(mode):
     config = load_config()
     config["autonomous_mode"] = mode
     return save_config(config)
+GROQ_MODEL_DEFAULT = 'openai/gpt-oss-120b'
+GROQ_MODEL_DEFAULT = 'openai/gpt-oss-120b'
+def save_gemini_api_keys(keys):
+    c=load_config(); cl=[]
+    for k in (keys or []):
+        if not k: continue
+        ks=str(k).strip()
+        if ks and len(ks)>10: cl.append(ks)
+    seen=set(); uq=[]
+    for k in cl:
+        if k not in seen: seen.add(k); uq.append(k)
+    c['gemini_api_keys']=uq
+    if uq: c['gemini_api_key']=uq[0]
+    return save_config(c)
+def get_gemini_api_keys():
+    c=load_config(); ks=c.get('gemini_api_keys')
+    if isinstance(ks,list) and ks:
+        cl=[]
+        for k in ks:
+            k=str(k).strip()
+            if k: cl.append(k)
+        if cl: return cl
+    sg=get_gemini_api_key(); return [sg] if sg else []
+def save_groq_api_key(api_key):
+    c=load_config(); kk=(api_key or '').strip()
+    if kk: c['groq_api_key']=kk
+    else: c.pop('groq_api_key',None)
+    if 'groq_model' not in c: c['groq_model']=GROQ_MODEL_DEFAULT
+    return save_config(c)
+def get_groq_api_key():
+    c=load_config(); return str(c.get('groq_api_key','')).strip()
+def get_groq_model():
+    c=load_config(); m=c.get('groq_model',GROQ_MODEL_DEFAULT)
+    if not m: m=GROQ_MODEL_DEFAULT
+    return str(m)
+def set_groq_model(model):
+    c=load_config(); m=(model or '').strip()
+    if not m: return False
+    c['groq_model']=m
+    return save_config(c)
