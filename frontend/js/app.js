@@ -45,11 +45,33 @@
   var geminiKeyInputs = Array.prototype.slice.call(
     document.querySelectorAll(".gemini-key-input")
   );
+  // Evil Mode: Groq (GPT-OSS-120B) anahtari — API modalindeki alan.
   var groqKeyInput = document.getElementById("groq-key-input");
-  var groqRoutingToggle = document.getElementById("groq-routing-toggle");
-  var groqTestBtn = document.getElementById("groq-test-btn");
-  var groqTestMsg = document.getElementById("groq-test-msg");
-  var groqRoutingStats = document.getElementById("groq-routing-stats");
+
+  // Evil Mode: kontrol paneli (Faz 5).
+  var topbarEvilBtn = document.getElementById("topbar-evil-btn");
+  var evilModal = document.getElementById("evil-modal");
+
+  // İmaj Analizi (Faz 3): sağ-alt ANALİZ ET butonu.
+  var analyzeBtn = document.getElementById("analyze-btn");
+  var evilModalClose = document.getElementById("evil-modal-close");
+  var evilStatusChip = document.getElementById("evil-status-chip");
+  var evilActiveIdea = document.getElementById("evil-active-idea");
+  var evilStartBtn = document.getElementById("evil-start-btn");
+  var evilPauseBtn = document.getElementById("evil-pause-btn");
+  var evilStopBtn = document.getElementById("evil-stop-btn");
+  var evilIdeaList = document.getElementById("evil-idea-list");
+  var evilIdeaCount = document.getElementById("evil-idea-count");
+  var evilResumeList = document.getElementById("evil-resume-list");
+  var evilLog = document.getElementById("evil-log");
+  var evilGroqKey = document.getElementById("evil-groq-key");
+  var evilGroqModel = document.getElementById("evil-groq-model");
+  var evilRoot = document.getElementById("evil-root");
+  var evilDailyLimit = document.getElementById("evil-daily-limit");
+  var evilAutoLaunch = document.getElementById("evil-auto-launch");
+  var evilSettingsSave = document.getElementById("evil-settings-save");
+  var evilMsg = document.getElementById("evil-msg");
+  var evilOpenRootBtn = document.getElementById("evil-open-root-btn");
 
   // ---------- "Hat\u0131rlad\u0131klar\u0131m" haf\u0131za paneli (MEMORY FAZ 3) ----------
 
@@ -267,75 +289,15 @@
       } catch (e) {
         data = {};
       }
+      // Tek API gecisi: yalnizca ilk kayitli Gemini anahtari gosterilir.
       var keys = data.gemini || [];
       geminiKeyInputs.forEach(function (input, i) {
         input.value = keys[i] || "";
       });
+      // Evil Mode: Groq anahtari (bos = tanimsiz; bosaltip kaydetmek temizler).
       if (groqKeyInput) {
         groqKeyInput.value = data.groq || "";
       }
-      if (groqRoutingToggle) {
-        groqRoutingToggle.checked = data.groq_routing !== false;
-      }
-    });
-  }
-
-  function setGroqTestMsg(text, kind) {
-    if (!groqTestMsg) {
-      return;
-    }
-    if (!text) {
-      groqTestMsg.hidden = true;
-      groqTestMsg.textContent = "";
-      groqTestMsg.className = "modal-inline-msg";
-      return;
-    }
-    groqTestMsg.textContent = text;
-    groqTestMsg.className =
-      "modal-inline-msg " + (kind === "error" ? "modal-error" : "modal-success");
-    groqTestMsg.hidden = false;
-  }
-
-  function testGroqConnection() {
-    if (!bridge || !groqTestBtn) {
-      return;
-    }
-    var key = groqKeyInput ? (groqKeyInput.value || "").trim() : "";
-    if (!key) {
-      setGroqTestMsg("Önce bir Groq anahtarı girin.", "error");
-      return;
-    }
-    groqTestBtn.disabled = true;
-    groqTestBtn.textContent = "Test ediliyor...";
-    setGroqTestMsg("", "");
-    bridge.testGroqConnection(JSON.stringify({ groq: key }));
-  }
-
-  function onGroqTestResult(success, message) {
-    if (groqTestBtn) {
-      groqTestBtn.disabled = false;
-      groqTestBtn.textContent = "Groq'u test et";
-    }
-    setGroqTestMsg(message || (success ? "Groq bağlantısı başarılı." : "Groq bağlantısı başarısız."), success ? "success" : "error");
-  }
-
-  function refreshRoutingStats() {
-    if (!groqRoutingStats || !bridge || !bridge.getAiRoutingStats) {
-      return;
-    }
-    bridge.getAiRoutingStats(function (json) {
-      var data = {};
-      try {
-        data = JSON.parse(json);
-      } catch (e) {
-        data = {};
-      }
-      groqRoutingStats.textContent =
-        "Bu oturumda: Groq " +
-        (data.groq || 0) +
-        " \u00b7 Gemini " +
-        (data.gemini || 0) +
-        " istek.";
     });
   }
 
@@ -344,9 +306,7 @@
       return;
     }
     setApiModalMsg("", "");
-    setGroqTestMsg("", "");
     prefillApiKeys();
-    refreshRoutingStats();
     apiModal.hidden = false;
     var first = geminiKeyInputs[0];
     if (first) {
@@ -360,7 +320,6 @@
     }
     apiModal.hidden = true;
     setApiModalMsg("", "");
-    setGroqTestMsg("", "");
   }
 
   // ---------- Ust bar: "Hat\u0131rlad\u0131klar\u0131m" haf\u0131za paneli ----------
@@ -773,31 +732,23 @@
     if (!bridge) {
       return;
     }
-    var geminiKeys = geminiKeyInputs
-      .map(function (input) {
-        return (input.value || "").trim();
-      })
-      .filter(function (k) {
-        return k.length > 0;
-      });
+    // Tek API gecisi: modalda tek Gemini anahtari girilir.
+    var key = geminiKeyInputs[0] ? (geminiKeyInputs[0].value || "").trim() : "";
+    // Evil Mode: Groq anahtari (bos birakilirsa temizlenir).
     var groqKey = groqKeyInput ? (groqKeyInput.value || "").trim() : "";
 
-    if (geminiKeys.length === 0 && !groqKey) {
-      setApiModalMsg("En az bir Gemini API anahtar\u0131 girin.", "error");
+    if (!key) {
+      setApiModalMsg("Bir Gemini API anahtar\u0131 girin.", "error");
       return;
     }
 
     apiModalSave.disabled = true;
     apiModalSave.textContent = "Kaydediliyor...";
     setApiModalMsg("", "");
-    var payload = { gemini: geminiKeys, groq: groqKey };
-    if (groqRoutingToggle) {
-      payload.groq_routing = !!groqRoutingToggle.checked;
-    }
-    bridge.saveMultiApiKeys(JSON.stringify(payload));
+    bridge.saveGeminiKeys(JSON.stringify({ gemini: key, groq: groqKey }));
   }
 
-  function onMultiKeyResult(success, message) {
+  function onGeminiKeyResult(success, message) {
     if (apiModalSave) {
       apiModalSave.disabled = false;
       apiModalSave.textContent = "KAYDET";
@@ -810,6 +761,316 @@
     } else {
       setApiModalMsg(message || "Anahtarlar kaydedilemedi.", "error");
     }
+  }
+
+  // ---------- Evil Mode kontrol paneli (Faz 5) ----------
+
+  var evilStopArmed = false;
+  var evilStopTimer = null;
+
+  function setEvilMsg(text, kind) {
+    if (!evilMsg) {
+      return;
+    }
+    if (!text) {
+      evilMsg.hidden = true;
+      evilMsg.textContent = "";
+      evilMsg.className = "modal-msg";
+      return;
+    }
+    evilMsg.textContent = text;
+    evilMsg.className =
+      "modal-msg " + (kind === "error" ? "modal-error" : "modal-success");
+    evilMsg.hidden = false;
+  }
+
+  function appendEvilLog(text) {
+    if (!evilLog) {
+      return;
+    }
+    var row = document.createElement("div");
+    row.className = "review-trace-item";
+    row.textContent = "[" + new Date().toLocaleTimeString() + "] " + text;
+    evilLog.appendChild(row);
+    evilLog.scrollTop = evilLog.scrollHeight;
+    while (evilLog.childNodes.length > 200) {
+      evilLog.removeChild(evilLog.firstChild);
+    }
+  }
+
+  function evilDurumClass(durum) {
+    if (durum === "tamamlandi") {
+      return "review-status-success";
+    }
+    if (durum === "hatali" || durum === "kota_bekliyor") {
+      return "review-status-error";
+    }
+    return "review-status-pending";
+  }
+
+  // FIX-5: kisa yol gostergesi + KLASÖRÜ AÇ dugmesi.
+  function evilKisaYol(yol) {
+    var t = String(yol || "").replace(/[\\/]+$/, "");
+    if (!t) {
+      return "?";
+    }
+    return t.split(/[\\/]/).slice(-2).join("/");
+  }
+
+  function evilKlasorDugme(yol) {
+    var btn = document.createElement("button");
+    btn.className = "btn btn-secondary modal-mini-btn";
+    btn.type = "button";
+    btn.textContent = "KLAS\u00d6R\u00dc A\u00c7";
+    btn.title = yol || "";
+    btn.addEventListener("click", function () {
+      evilOpenFolder(yol);
+    });
+    return btn;
+  }
+
+  function evilOpenFolder(yol) {
+    if (!bridge || !bridge.evilOpenFolder || !yol) {
+      return;
+    }
+    bridge.evilOpenFolder(yol);
+  }
+
+  function renderEvilStatus(data) {
+    if (!data || !evilStatusChip) {
+      return;
+    }
+    var durum = data.durum || "kapali";
+    evilStatusChip.textContent = durum;
+    evilStatusChip.className = "status-chip " + evilDurumClass(durum);
+    var fikir = data.aktif_fikir;
+    if (evilActiveIdea) {
+      evilActiveIdea.textContent = fikir
+        ? "Aktif: " + (fikir.slug || "?") + " — " + (fikir.asama || "-") +
+          (fikir.klasor ? "  [" + fikir.klasor + "]" : "")
+        : "Aktif fikir yok";
+    }
+    // FIX-3: geliştirmesi yarım kalmış projeler + GELİŞTİRMEYE DEVAM ET.
+    if (evilResumeList) {
+      evilResumeList.innerHTML = "";
+      var yarim = data.yarim_projeler || [];
+      if (!yarim.length) {
+        var bos = document.createElement("div");
+        bos.className = "evil-idea-row";
+        bos.textContent = "(geliştirmesi yarım kalan proje yok)";
+        evilResumeList.appendChild(bos);
+      } else {
+        yarim.forEach(function (k) {
+          var satir = document.createElement("div");
+          satir.className = "evil-idea-row";
+          var rozet = document.createElement("span");
+          rozet.className = "evil-idea-badge run";
+          rozet.textContent = k.parca || "?";
+          var ad = document.createElement("span");
+          ad.textContent = k.slug || "?";
+          var btn = document.createElement("button");
+          btn.className = "btn btn-secondary modal-mini-btn";
+          btn.type = "button";
+          btn.textContent = "GEL\u0130\u015eT\u0130RMEYE DEVAM ET";
+          btn.addEventListener("click", function () {
+            if (!bridge || !bridge.evilResumeDevelopment) {
+              return;
+            }
+            btn.disabled = true;
+            appendEvilLog("Geliştirmeye devam: " + (k.slug || "?"));
+            bridge.evilResumeDevelopment(JSON.stringify({ folder: k.klasor }));
+          });
+          satir.appendChild(rozet);
+          satir.appendChild(ad);
+          satir.appendChild(btn);
+          if (k.klasor) {
+            satir.appendChild(evilKlasorDugme(k.klasor));
+          }
+          evilResumeList.appendChild(satir);
+        });
+      }
+    }
+    if (evilIdeaList) {
+      evilIdeaList.innerHTML = "";
+      var hepsi = data.fikirler || [];
+      hepsi.slice(-20).reverse().forEach(function (k) {
+        var row = document.createElement("div");
+        row.className = "evil-idea-row";
+        var badge = document.createElement("span");
+        var sonuc = k.sonuc || "-";
+        badge.className =
+          "evil-idea-badge " +
+          (sonuc === "uretildi" || sonuc === "tamamlandi"
+            ? "ok"
+            : sonuc === "basarisiz" || sonuc === "reddedildi"
+              ? "err"
+              : "run");
+        badge.textContent = sonuc;
+        var ad = document.createElement("span");
+        ad.textContent =
+          evilKisaYol(k.klasor || k.slug || "?") +
+          " — " +
+          String(k.tarih || "").replace("T", " ").slice(0, 16);
+        row.appendChild(badge);
+        row.appendChild(ad);
+        if (k.klasor) {
+          row.appendChild(evilKlasorDugme(k.klasor));
+        }
+        evilIdeaList.appendChild(row);
+      });
+      if (evilIdeaCount) {
+        evilIdeaCount.textContent = hepsi.length + " kayıt";
+      }
+    }
+  }
+
+  function resetEvilStop() {
+    evilStopArmed = false;
+    if (evilStopTimer) {
+      clearTimeout(evilStopTimer);
+      evilStopTimer = null;
+    }
+    if (evilStopBtn) {
+      evilStopBtn.textContent = "EV\u0130L MODU DURDUR";
+    }
+  }
+
+  function openEvilModal() {
+    if (!evilModal) {
+      return;
+    }
+    setEvilMsg("", "");
+    evilModal.hidden = false;
+    if (!bridge || !bridge.evilStatus) {
+      return;
+    }
+    bridge.evilStatus(function (json) {
+      var data = {};
+      try {
+        data = JSON.parse(json);
+      } catch (e) {
+        data = {};
+      }
+      renderEvilStatus(data);
+      var ayar = data.ayarlar || {};
+      if (evilGroqKey) {
+        evilGroqKey.value = ayar.groq_key || "";
+      }
+      if (evilGroqModel) {
+        evilGroqModel.value = ayar.groq_model || "";
+      }
+      if (evilRoot) {
+        evilRoot.value = ayar.root || "";
+      }
+      if (evilDailyLimit) {
+        evilDailyLimit.value = ayar.daily_limit || 3;
+      }
+      if (evilAutoLaunch) {
+        evilAutoLaunch.checked = ayar.auto_launch !== false;
+      }
+    });
+  }
+
+  function closeEvilModal() {
+    if (!evilModal) {
+      return;
+    }
+    evilModal.hidden = true;
+    setEvilMsg("", "");
+    resetEvilStop();
+  }
+
+  function evilStart() {
+    if (!bridge || !bridge.evilStart) {
+      return;
+    }
+    if (evilStartBtn) {
+      evilStartBtn.disabled = true;
+      evilStartBtn.textContent = "\u00c7ALI\u015eIYOR...";
+    }
+    setEvilMsg("", "");
+    // FIX-2: gelistirme suruyorsa sunucu tarafi engeller; force acik onay icin.
+    bridge.evilStart(JSON.stringify({ force: false }));
+  }
+
+  function evilPause() {
+    if (bridge && bridge.evilPause) {
+      bridge.evilPause();
+    }
+  }
+
+  function evilStop() {
+    if (!bridge || !bridge.evilStop || !evilStopBtn) {
+      return;
+    }
+    if (!evilStopArmed) {
+      evilStopArmed = true;
+      evilStopBtn.textContent = "Emin misin? T\u0131kla";
+      evilStopTimer = setTimeout(resetEvilStop, 4000);
+      return;
+    }
+    resetEvilStop();
+    bridge.evilStop();
+  }
+
+  function evilSaveSettings() {
+    if (!bridge || !bridge.evilSaveSettings) {
+      return;
+    }
+    var payload = {
+      groq_key: evilGroqKey ? (evilGroqKey.value || "").trim() : "",
+      groq_model: evilGroqModel ? (evilGroqModel.value || "").trim() : "",
+      root: evilRoot ? (evilRoot.value || "").trim() : "",
+      daily_limit: evilDailyLimit ? parseInt(evilDailyLimit.value || "0", 10) : 0,
+      auto_launch: evilAutoLaunch ? !!evilAutoLaunch.checked : true,
+    };
+    if (evilSettingsSave) {
+      evilSettingsSave.disabled = true;
+    }
+    setEvilMsg("", "");
+    bridge.evilSaveSettings(JSON.stringify(payload));
+  }
+
+  function onEvilSettingsResult(success, message) {
+    if (evilSettingsSave) {
+      evilSettingsSave.disabled = false;
+    }
+    setEvilMsg(
+      message || (success ? "Kaydedildi." : "Kaydedilemedi."),
+      success ? "success" : "error"
+    );
+  }
+
+  function onEvilStatusChanged(json) {
+    var data = {};
+    try {
+      data = JSON.parse(json);
+    } catch (e) {
+      data = {};
+    }
+    renderEvilStatus(data);
+  }
+
+  function onEvilLog(text) {
+    appendEvilLog(text);
+  }
+
+  function onEvilCycleResult(success, message) {
+    if (evilStartBtn) {
+      evilStartBtn.disabled = false;
+      evilStartBtn.textContent = "BA\u015eLAT";
+    }
+    setEvilMsg(message || "", success ? "success" : "error");
+  }
+
+  function onEvilLaunchResult(success, message) {
+    if (message) {
+      appendEvilLog(message);
+    }
+  }
+
+  function onEvilFolderResult(success, message) {
+    appendEvilLog(message || (success ? "Klas\u00f6r a\u00e7\u0131ld\u0131." : "Klas\u00f6r a\u00e7\u0131lamad\u0131."));
   }
 
   // ---------- Ust bar: proje klasoru degistir (YENI PROJE) ----------
@@ -1103,7 +1364,7 @@
     el.className = "msg " + (role === "user" ? "msg-user" : "msg-ai") + (isError ? " msg-error" : "");
     var label = document.createElement("div");
     label.className = "msg-role";
-    label.textContent = role === "user" ? "You" : "AgentSpace";
+    label.textContent = role === "user" ? "You" : "Agent Solis";
     var body = document.createElement("div");
     body.className = "msg-text";
     body.textContent = text;
@@ -1386,14 +1647,6 @@
   if (apiModalSave) {
     apiModalSave.addEventListener("click", saveApiKeys);
   }
-  if (groqTestBtn) {
-    groqTestBtn.addEventListener("click", testGroqConnection);
-  }
-  if (groqKeyInput) {
-    groqKeyInput.addEventListener("input", function () {
-      setGroqTestMsg("", "");
-    });
-  }
   if (apiModal) {
     apiModal.addEventListener("click", function (ev) {
       if (ev.target === apiModal) {
@@ -1412,6 +1665,43 @@
       if (ev.target === memoryModal) {
         closeMemoryModal();
       }
+    });
+  }
+  if (topbarEvilBtn) {
+    topbarEvilBtn.addEventListener("click", openEvilModal);
+  }
+  if (analyzeBtn) {
+    analyzeBtn.addEventListener("click", function () {
+      if (bridge) {
+        bridge.openAnalysisWindow();
+      }
+    });
+  }
+  if (evilModalClose) {
+    evilModalClose.addEventListener("click", closeEvilModal);
+  }
+  if (evilModal) {
+    evilModal.addEventListener("click", function (ev) {
+      if (ev.target === evilModal) {
+        closeEvilModal();
+      }
+    });
+  }
+  if (evilStartBtn) {
+    evilStartBtn.addEventListener("click", evilStart);
+  }
+  if (evilPauseBtn) {
+    evilPauseBtn.addEventListener("click", evilPause);
+  }
+  if (evilStopBtn) {
+    evilStopBtn.addEventListener("click", evilStop);
+  }
+  if (evilSettingsSave) {
+    evilSettingsSave.addEventListener("click", evilSaveSettings);
+  }
+  if (evilOpenRootBtn) {
+    evilOpenRootBtn.addEventListener("click", function () {
+      evilOpenFolder(evilRoot ? (evilRoot.value || "").trim() : "");
     });
   }
   if (memorySearchBtn) {
@@ -1535,8 +1825,7 @@
     window.agentBridge = bridge;
     window.agentTerms = terminals;
     bridge.apiKeyResult.connect(onApiKeyResult);
-    bridge.multiKeyResult.connect(onMultiKeyResult);
-    bridge.groqTestResult.connect(onGroqTestResult);
+    bridge.geminiKeyResult.connect(onGeminiKeyResult);
     bridge.memoryData.connect(onMemoryData);
     bridge.memoryActionResult.connect(onMemoryActionResult);
     bridge.terminalData.connect(onTerminalData);
@@ -1545,6 +1834,13 @@
     bridge.reviewFeedbackResult.connect(onReviewFeedback);
     bridge.agentTrace.connect(appendTrace);
     bridge.viewportResized.connect(onViewportResized);
+    // Evil Mode (Faz 5): panel sinyalleri.
+    bridge.evilStatusChanged.connect(onEvilStatusChanged);
+    bridge.evilLog.connect(onEvilLog);
+    bridge.evilCycleResult.connect(onEvilCycleResult);
+    bridge.evilLaunchResult.connect(onEvilLaunchResult);
+    bridge.evilSettingsResult.connect(onEvilSettingsResult);
+    bridge.evilFolderResult.connect(onEvilFolderResult);
 
     bridge.getState(function (stateJson) {
       try {

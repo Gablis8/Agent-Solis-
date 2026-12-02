@@ -1,5 +1,5 @@
 """
-prompt_detector.py — AgentSpace kodlama-promptu KONTRATi ve ayiklayicisi.
+prompt_detector.py — Agent Solis kodlama-promptu KONTRATi ve ayiklayicisi.
 
 Problem: Chat'te AI bir "kodlama promptu" urettignde bunu siradan sohbet
 mesajlarindan (selamlasma, soru sorma vb.) ayirt etmek ve bastaki
@@ -8,7 +8,7 @@ mesajlarindan (selamlasma, soru sorma vb.) ayirt etmek ve bastaki
 Cozum: Dogal dil "sezdirimine" guvenmek yerine YAPISAL KONTRAT kullaniyoruz:
 AI, urettigi calistirilabilir promptu her zaman iki etiket arasina yazar:
 
-    [AGENTSPACE_PROMPT] ... calistirilabilir prompt ... [/AGENTSPACE_PROMPT]
+    [AGENT_SOLIS_PROMPT] ... calistirilabilir prompt ... [/AGENT_SOLIS_PROMPT]
 
 Etiketlerin disinda kalan her sey (preamble, aciklama, kapanis sozu) ATILIR.
 Etiket yoksa mesaj siradandir -> HICBIR SEY OpenCode'a gonderilmez.
@@ -25,8 +25,8 @@ from typing import Optional
 # Kontrat sabitleri (frontend/backend arasinda tek kaynak)
 # ---------------------------------------------------------------------------
 
-AGENT_PROMPT_START = "[AGENTSPACE_PROMPT]"
-AGENT_PROMPT_END = "[/AGENTSPACE_PROMPT]"
+AGENT_PROMPT_START = "[AGENT_SOLIS_PROMPT]"
+AGENT_PROMPT_END = "[/AGENT_SOLIS_PROMPT]"
 
 # OpenCode gorev bitis isareti (bridge_listener.DEFAULT_RESULT_MARKER ile AYNI OLMALI).
 AGENT_TASK_MARKER = "AGENT_TASK_DONE"
@@ -35,8 +35,8 @@ AGENT_TASK_MARKER = "AGENT_TASK_DONE"
 # Bundan kisalari yanlislikla tag'ler arasina girmis bos/elestiri metni sayilir.
 _MIN_PROMPT_LEN = 25
 
-_AGENT_OPEN_RE = re.compile(r"\[\s*AGENTSPACE_PROMPT\]", re.IGNORECASE)
-_AGENT_CLOSE_RE = re.compile(r"\[\s*/\s*AGENTSPACE_PROMPT\]", re.IGNORECASE)
+_AGENT_OPEN_RE = re.compile(r"\[\s*AGENT_SOLIS_PROMPT\]", re.IGNORECASE)
+_AGENT_CLOSE_RE = re.compile(r"\[\s*/\s*AGENT_SOLIS_PROMPT\]", re.IGNORECASE)
 
 _FENCE_RE = re.compile(r"^\s*```[^\n]*\s*|\s*```\s*$", re.DOTALL)
 
@@ -83,7 +83,7 @@ _ARROW_TASK_RE = re.compile(
 def split_bundled_prompt(prompt: str) -> list[str]:
     """Paketlenmis bir promptu alt gorevlerine ayirir (bos kacak havayollari).
 
-    TEK [AGENTSPACE_PROMPT] blogunda '→' ile ayrilmis birden cok gorev varsa
+    TEK [AGENT_SOLIS_PROMPT] blogunda '→' ile ayrilmis birden cok gorev varsa
     bunlari ayri parcalara boler. Tek gorev varsa [orta] tek elemanli liste.
     """
     prompt = prompt or ""
@@ -118,7 +118,7 @@ def first_task_only(prompt: str) -> str:
 
 
 def _extract_block(text: str):
-    """[AGENTSPACE_PROMPT] blogunu kurtarir.
+    """[AGENT_SOLIS_PROMPT] blogunu kurtarir.
 
     Donus: (icerik, blok_baslangic, blok_sonu) | icerik yoksa (None, 0, 0).
 
@@ -177,7 +177,7 @@ def _trim_trailing_noise(content: str) -> str:
 
 
 def has_agent_prompt(text: str) -> bool:
-    """Metinde kurtarilabilir [AGENTSPACE_PROMPT] blogu var mi (kapanis eksikse de)."""
+    """Metinde kurtarilabilir [AGENT_SOLIS_PROMPT] blogu var mi (kapanis eksikse de)."""
     content, _, _ = _extract_block(text)
     return content is not None
 
@@ -229,7 +229,7 @@ def split_agent_prompt(text: str) -> tuple[str, Optional[str]]:
 def looks_like_untagged_task(text: str) -> bool:
     """Etiket olmadan gelen bir KODLAMA GOREVI metnini ayirt eder.
 
-    Gemini zaman zaman [AGENTSPACE_PROMPT] etiketini unutup adimi duz yazi
+    Gemini zaman zaman [AGENT_SOLIS_PROMPT] etiketini unutup adimi duz yazi
     yazabilir (ordu: "ROLE:\n..." ile baslayan yapilandirilmis istek). Bu
     yardimci, boyle metinleri "tag-recovery" icin yakalar; siradan sohbet
     mesajlari (seyahaat/tesekkur) yanlis pozitif vermez.
@@ -278,7 +278,7 @@ def build_output_contract(prompt: str, marker: str = AGENT_TASK_MARKER) -> str:
     prompt = (prompt or "").rstrip()
     return (
         f"{prompt}\n\n"
-        "--- OUTPUT CONTRACT (AgentSpace otomatik kopru) ---\n"
+        "--- OUTPUT CONTRACT (Agent Solis otomatik kopru) ---\n"
         "Gorev tamamlaninca, son mesajinin EN SON satirina kelimesi kelimesine "
         f"su isareti ekle:\n{marker}\n"
         "Bu sadece bitis bildirimidir; kod degisikliklerini dosyalara yazmaya devam et."
@@ -297,34 +297,34 @@ def _self_test() -> None:
         ("Bana bir API anahtari verir misin?", None),
         # Preamble + tagged prompt -> sadece iceri alinir.
         (
-            "Iste istedigin prompt:\n[AGENTSPACE_PROMPT]\n"
+            "Iste istedigin prompt:\n[AGENT_SOLIS_PROMPT]\n"
             "ROLE\nYou are a senior engineer.\nOBJECTIVE\nBuild a calculator.\n"
-            "[/AGENTSPACE_PROMPT]\nIyi calismalar!",
+            "[/AGENT_SOLIS_PROMPT]\nIyi calismalar!",
             "ROLE\nYou are a senior engineer.\nOBJECTIVE\nBuild a calculator.",
         ),
         # Kucuk harfli etiketler de calisir (IGNORECASE).
         (
-            "sohbet aciklamasi [agentspace_prompt]Adim 1: proje iskeleti olustur. "
+            "sohbet aciklamasi [agent_solis_prompt]Adim 1: proje iskeleti olustur. "
             "Bu adimda bos bir web uygulamasinin temel dosyalarini kur: index.html, "
-            "style.css ve app.js. Terminalde acilabilir sekilde yapilandir.[/agentspace_prompt]",
+            "style.css ve app.js. Terminalde acilabilir sekilde yapilandir.[/agent_solis_prompt]",
             "Adim 1: proje iskeleti olustur. Bu adimda bos bir web uygulamasinin "
             "temel dosyalarini kur: index.html, style.css ve app.js. Terminalde "
             "acilabilir sekilde yapilandir.",
         ),
         # Eticaret blogunun icine kod fence sarmalanmis -> fence cikar.
         (
-            "[AGENTSPACE_PROMPT]\n```\nROLE: developer\nOBJECTIVE: write tests\n"
-            "Verify with pytest.\n```\n[/AGENTSPACE_PROMPT]",
+            "[AGENT_SOLIS_PROMPT]\n```\nROLE: developer\nOBJECTIVE: write tests\n"
+            "Verify with pytest.\n```\n[/AGENT_SOLIS_PROMPT]",
             "ROLE: developer\nOBJECTIVE: write tests\nVerify with pytest.",
         ),
 # Bos / cok kisa icerik -> None.
-    (f"[AGENTSPACE_PROMPT]      [/AGENTSPACE_PROMPT]", None),
-    (f"[AGENTSPACE_PROMPT]kisa[/AGENTSPACE_PROMPT]", None),
+    (f"[AGENT_SOLIS_PROMPT]      [/AGENT_SOLIS_PROMPT]", None),
+    (f"[AGENT_SOLIS_PROMPT]kisa[/AGENT_SOLIS_PROMPT]", None),
     # Acilis etiketi var ama kapanis yok -> icerik yapisal DEGILSE None.
-    ("[AGENTSPACE_PROMPT] eksik kapanis", None),
+    ("[AGENT_SOLIS_PROMPT] eksik kapanis", None),
     # BUG-1 kurtarma: kapanis etiketi UNUTULMUS ama yapisal gorev -> kurtarilir.
     (
-        "[AGENTSPACE_PROMPT]\nROLE: developer\nOBJECTIVE: build signup page "
+        "[AGENT_SOLIS_PROMPT]\nROLE: developer\nOBJECTIVE: build signup page "
         "with client validation, password hashing and clear error messages so "
         "the form works reliably.\nIMPLEMENTATION: create signup.html, "
         "signup.js.\nACCEPTANCE CRITERIA: form validates input and shows errors.",
@@ -335,7 +335,7 @@ def _self_test() -> None:
     ),
     # BUG-1 kurtarma: sondaki 'Devam edelim mi?' gurultusu kesilir.
     (
-        "[AGENTSPACE_PROMPT]\nROLE: developer\nOBJECTIVE: add login page with "
+        "[AGENT_SOLIS_PROMPT]\nROLE: developer\nOBJECTIVE: add login page with "
         "email and password fields and session handling so users can sign in.\n"
         "IMPLEMENTATION: create login.js, wire the route.\n"
         "ACCEPTANCE CRITERIA: login validates and stores session.\n\n"
@@ -347,24 +347,24 @@ def _self_test() -> None:
     ),
     # BUG-1: kapanissiz ama YAPISAL OLMAYAN (sohbet) -> kurtarilMAZ.
     (
-        "kullanici sadece soru soruyor [AGENTSPACE_PROMPT] buradaki isaret "
+        "kullanici sadece soru soruyor [AGENT_SOLIS_PROMPT] buradaki isaret "
         "sistemi nedir vesilesiyle hicbir gorev uretmeden aciklama yapiyorum "
         "devam etmek isterseniz soyleyin",
         None,
     ),
     # BUG-1: ikinci bir acilis etiketi gelirse fallback orada durur.
     (
-        "[AGENTSPACE_PROMPT]\nROLE: writer\nOBJECTIVE: draft README with "
+        "[AGENT_SOLIS_PROMPT]\nROLE: writer\nOBJECTIVE: draft README with "
         "install instructions and usage examples so developers can start "
         "quickly.\nIMPLEMENTATION: create README.md.\n"
-        "[AGENTSPACE_PROMPT]\nROLE: second",
+        "[AGENT_SOLIS_PROMPT]\nROLE: second",
         "ROLE: writer\nOBJECTIVE: draft README with install instructions and "
         "usage examples so developers can start quickly.\n"
         "IMPLEMENTATION: create README.md.",
     ),
     # BUG-2: '→' ile paketlenmis ikinci gorev -> YALNIZCA ilk gorev doner.
     (
-        "[AGENTSPACE_PROMPT]ROLE: FE developer\nOBJECTIVE: build product list "
+        "[AGENT_SOLIS_PROMPT]ROLE: FE developer\nOBJECTIVE: build product list "
         "page with a responsive grid and mock data so users can browse "
         "items.\nIMPLEMENTATION: create Products.jsx.\nACCEPTANCE CRITERIA: "
         "grid renders.\n\n→ You are a front‑end developer continuing the UI "
@@ -376,7 +376,7 @@ def _self_test() -> None:
     ),
     # BUG-2: '→Backend developer (...)' kalibi da ayrilir.
     (
-        "[AGENTSPACE_PROMPT]ROLE: FE developer\nOBJECTIVE: create static UI "
+        "[AGENT_SOLIS_PROMPT]ROLE: FE developer\nOBJECTIVE: create static UI "
         "skeleton with tables and modals so product pages are ready.\n"
         "IMPLEMENTATION: index.html.\n"
         "→Backend developer (Node.js, Express) CONTEXT: frontend is ready, "
@@ -386,7 +386,7 @@ def _self_test() -> None:
     ),
     # BUG-2 yanlis-pozitif: aslina akis tarifleyen ok gorev-BASLATMAZ -> komple kalir.
     (
-        "[AGENTSPACE_PROMPT]ROLE: UI dev\nOBJECTIVE: add cart interactions "
+        "[AGENT_SOLIS_PROMPT]ROLE: UI dev\nOBJECTIVE: add cart interactions "
         "so users click add button → opens modal picker, and quantity "
         "updates in place.\nIMPLEMENTATION: cart.js.",
         "ROLE: UI dev\nOBJECTIVE: add cart interactions so users click add "
@@ -400,9 +400,9 @@ def _self_test() -> None:
         ("Normal soru?", "Normal soru?", None),
         (
             "1. Adim: Arayuz tasarlaniyor...\n"
-            "[AGENTSPACE_PROMPT]Object: index.html olustur. Bu adimda bos bir "
+            "[AGENT_SOLIS_PROMPT]Object: index.html olustur. Bu adimda bos bir "
             "web uygulamasi sayfasi kurulacak ve tarayicida acilabilir olacak."
-            "[/AGENTSPACE_PROMPT]",
+            "[/AGENT_SOLIS_PROMPT]",
             "1. Adim: Arayuz tasarlaniyor...",
             "Object: index.html olustur. Bu adimda bos bir web uygulamasi "
             "sayfasi kurulacak ve tarayicida acilabilir olacak.",
@@ -410,7 +410,7 @@ def _self_test() -> None:
         ("etiket yok", "etiket yok", None),
         # BUG-1: kapanis etiketi unutulmus -> on-soz + kurtarilan icerik.
         (
-            "3. Adim: hata yonetimi\n[AGENTSPACE_PROMPT]ROLE: developer\n"
+            "3. Adim: hata yonetimi\n[AGENT_SOLIS_PROMPT]ROLE: developer\n"
             "OBJECTIVE: add error handling middleware so all endpoints return "
             "json errors instead of exceptions.\nIMPLEMENTATION: create errors.js.",
             "3. Adim: hata yonetimi",

@@ -4,7 +4,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 PROVIDER_GEMINI = "gemini"
 DEFAULT_PROVIDER = PROVIDER_GEMINI
@@ -35,6 +35,14 @@ def load_config():
         if not isinstance(data, dict):
             logger.warning("config.json is not a dict, resetting")
             return {}
+        # Tek API/tek model gecisi: eski artiklar varsa temizle ve diske yaz.
+        try:
+            if _migrate_legacy_config(data):
+                with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
+                logger.info("config.json guncellendi (tek API + tek model gecisi)")
+        except Exception:
+            logger.debug("Legacy config migration atlandi", exc_info=True)
         return data
     except (json.JSONDecodeError, IOError) as e:
         logger.warning("Failed to read config.json: %s", e)
@@ -50,6 +58,27 @@ def save_config(data):
     except IOError as e:
         logger.error("Failed to write config.json: %s", e)
         return False
+
+
+def _migrate_legacy_config(config):
+    """Eski sürüm artiklarini temizler (tek API + tek model gecisi).
+
+    - Groq artiklari (`groq_*`) tamamen silinir.
+    - Coklu Gemini anahtar listesi tek anahtara indirilir.
+    - Eski model adi (orn. gemini-3.8-flash) tek gecerli modele cevrilir.
+    """
+    changed = False
+    for key in [k for k in config if str(k).startswith("groq_")]:
+        config.pop(key, None)
+        changed = True
+    keys = config.get("gemini_api_keys")
+    if isinstance(keys, list) and len(keys) > 1:
+        config["gemini_api_keys"] = [keys[0]]
+        changed = True
+    if config.get("gemini_model") != GEMINI_MODEL:
+        config["gemini_model"] = GEMINI_MODEL
+        changed = True
+    return changed
 
 
 def save_api_key(api_key):
@@ -163,7 +192,10 @@ def set_autonomous_mode(mode):
     config = load_config()
     config["autonomous_mode"] = mode
     return save_config(config)
-GROQ_MODEL_DEFAULT = 'openai/gpt-oss-120b'
+# --- Tek API gecisi: Groq ve coklu-model artiklari KALDIRILDI ---------------
+# (groq_* yapilandirmalari artik yok; load_config eski anahtarlari otomatik siler.)
+
+
 def save_gemini_api_keys(keys):
     c=load_config(); cl=[]
     for k in (keys or []):
@@ -185,65 +217,6 @@ def get_gemini_api_keys():
             if k: cl.append(k)
         if cl: return cl
     sg=get_gemini_api_key(); return [sg] if sg else []
-def save_groq_api_key(api_key):
-    c=load_config(); kk=(api_key or '').strip()
-    if kk: c['groq_api_key']=kk
-    else: c.pop('groq_api_key',None)
-    if 'groq_model' not in c: c['groq_model']=GROQ_MODEL_DEFAULT
-    return save_config(c)
-def get_groq_api_key():
-    c=load_config(); return str(c.get('groq_api_key','')).strip()
-def get_groq_model():
-    c=load_config(); m=c.get('groq_model',GROQ_MODEL_DEFAULT)
-    if not m: m=GROQ_MODEL_DEFAULT
-    return str(m)
-def set_groq_model(model):
-    c=load_config(); m=(model or '').strip()
-    if not m: return False
-    c['groq_model']=m
-    return save_config(c)
-
-
-# --- Groq yonlendirme (kucuk isler Groq, kritik prompt Gemini) ---------------
-
-def groq_routing_enabled():
-    """Kucuk/arka plan isteklerini Groq'a yonlendirme acik mi? (varsayilan: acik).
-
-    Etkin olmasi icin ayrica bir Groq anahtari gerekir (bkz. llm_router.available).
-    Kapaliysa / anahtar yoksa sistem eskisi gibi yalnizca Gemini kullanir.
-    """
-    config = load_config()
-    return bool(config.get("groq_routing_enabled", True))
-
-
-def set_groq_routing_enabled(flag):
-    config = load_config()
-    config["groq_routing_enabled"] = bool(flag)
-    return save_config(config)
-
-
-def groq_distill_enabled():
-    """Adim damitmasi (yapisal JSON) Groq'a gitsin mi? (varsayilan: acik)."""
-    config = load_config()
-    return bool(config.get("groq_distill_enabled", True))
-
-
-def set_groq_distill_enabled(flag):
-    config = load_config()
-    config["groq_distill_enabled"] = bool(flag)
-    return save_config(config)
-
-
-def groq_triage_enabled():
-    """Sohbet triyajı (casual mesajlar Groq'a) acik mi? (varsayilan: acik)."""
-    config = load_config()
-    return bool(config.get("groq_triage_enabled", True))
-
-
-def set_groq_triage_enabled(flag):
-    config = load_config()
-    config["groq_triage_enabled"] = bool(flag)
-    return save_config(config)
 
 
 # --- Kalıcı hafıza (MEMORY FAZ 1) -------------------------------------------
@@ -311,15 +284,38 @@ def memory_prune_days():
     return max(1, days)
 
 
-# --- Gemini çıktı / düşünme / yedek model (BOŞ YANIT düzeltmesi — F1) ---------
+# --- Tek API kota optimizasyonu ---------------------------------------------
 
-# Büyük isteklerde çıktının kesilmemesi için yüksek tavan.
+DISTILL_EVERY_N_STEPS_DEFAULT = 2
+
+
+def distill_every_n_steps():
+    """Adim damitmasi kac adimda bir calissin? (1 = her adimda; tek API'de kota
+    tasarrufu icin varsayilan 2). En az 1."""
+    config = load_config()
+    try:
+        value = int(config.get("distill_every_n_steps", DISTILL_EVERY_N_STEPS_DEFAULT))
+    except (TypeError, ValueError):
+        value = DISTILL_EVERY_N_STEPS_DEFAULT
+    return max(1, value)
+
+
+def set_distill_every_n_steps(value):
+    config = load_config()
+    try:
+        config["distill_every_n_steps"] = max(1, int(value))
+    except (TypeError, ValueError):
+        return False
+    return save_config(config)
+
+
+# --- Gemini cikti / dusunme (BOS YANIT duzeltmesi - F1) ----------------------
+
+# Buyuk isteklerde ciktinin kesilmemesi icin yuksek tavan.
 MAX_OUTPUT_TOKENS_DEFAULT = 65536
-# Düşünme (thinking) token bütçesi. 0 = KAPALI (boş yanıt riskini bitirir).
+# Dusunme (thinking) token butcesi. 0 = KAPALI (bos yanit riskini bitirir).
 GEMINI_THINKING_BUDGET_DEFAULT = 0
-# Birincil model yetmezse sırayla denenecek yedek modeller.
-FALLBACK_MODELS_DEFAULT = ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
-# Boş yanıt / geçici hata için azami yeniden deneme sayısı.
+# Bos yanit / gecici hata icin azami yeniden deneme sayisi.
 GEMINI_RETRY_MAX_DEFAULT = 2
 
 
@@ -361,32 +357,6 @@ def set_gemini_thinking_budget(value):
     return save_config(config)
 
 
-def get_fallback_models():
-    """Birincil model başarısız/boş dönerse sırayla denenecek yedek model listesi."""
-    config = load_config()
-    models = config.get("gemini_fallback_models")
-    if isinstance(models, list):
-        cleaned = []
-        for m in models:
-            ms = str(m or "").strip()
-            if ms and ms not in cleaned:
-                cleaned.append(ms)
-        if cleaned:
-            return cleaned
-    return list(FALLBACK_MODELS_DEFAULT)
-
-
-def set_fallback_models(models):
-    config = load_config()
-    cleaned = []
-    for m in models or []:
-        ms = str(m or "").strip()
-        if ms and ms not in cleaned:
-            cleaned.append(ms)
-    config["gemini_fallback_models"] = cleaned
-    return save_config(config)
-
-
 def get_gemini_retry_max():
     """Boş yanıt / geçici hata için azami yeniden deneme sayısı (en az 1)."""
     config = load_config()
@@ -416,7 +386,7 @@ def _self_test():
 
     global APP_DATA_DIR, CONFIG_FILE
     orig_dir, orig_file = APP_DATA_DIR, CONFIG_FILE
-    tmp = tempfile.mkdtemp(prefix="agentspace_cfg_test_")
+    tmp = tempfile.mkdtemp(prefix="Agent Solis_cfg_test_")
     failures = 0
 
     def check(label, got, expected):
@@ -432,19 +402,22 @@ def _self_test():
         # 1) Config boşken varsayılanlar.
         check("max_output_tokens varsayılan", get_max_output_tokens(), MAX_OUTPUT_TOKENS_DEFAULT)
         check("thinking_budget varsayılan", gemini_thinking_budget(), GEMINI_THINKING_BUDGET_DEFAULT)
-        check("fallback_models varsayılan", get_fallback_models(), list(FALLBACK_MODELS_DEFAULT))
         check("retry_max varsayılan", get_gemini_retry_max(), GEMINI_RETRY_MAX_DEFAULT)
         check("thinking_budget 0 (kapalı)", gemini_thinking_budget(), 0)
+        check("tek model (flash-lite)", get_model(), "gemini-3.5-flash-lite")
+        check("damıtma frekansı varsayılan", distill_every_n_steps(), 2)
 
         # 2) Yaz/oku round-trip.
         assert set_max_output_tokens(12345), "set_max_output_tokens yazamadı"
         check("max_output_tokens round-trip", get_max_output_tokens(), 12345)
         assert set_gemini_thinking_budget(512), "set_gemini_thinking_budget yazamadı"
         check("thinking_budget round-trip", gemini_thinking_budget(), 512)
-        assert set_fallback_models(["gemini-x", "gemini-x", " gemini-y "]), "set_fallback_models yazamadı"
-        check("fallback_models temizle+tekilleştir", get_fallback_models(), ["gemini-x", "gemini-y"])
         assert set_gemini_retry_max(3), "set_gemini_retry_max yazamadı"
         check("retry_max round-trip", get_gemini_retry_max(), 3)
+        assert set_distill_every_n_steps(4), "set_distill_every_n_steps yazamadı"
+        check("damıtma frekansı round-trip", distill_every_n_steps(), 4)
+        assert set_distill_every_n_steps(0), "set_distill_every_n_steps(0) yazamadı"
+        check("damıtma frekansı alt sınır 1", distill_every_n_steps(), 1)
 
         # 3) Bozuk/geçersiz değerler güvenle varsayılana/sınıra düşer.
         c = load_config()
@@ -458,18 +431,28 @@ def _self_test():
         check("negatif thinking_budget -> 0", gemini_thinking_budget(), 0)
 
         c = load_config()
-        c["gemini_fallback_models"] = "not-a-list"
-        save_config(c)
-        check("bozuk fallback_models", get_fallback_models(), list(FALLBACK_MODELS_DEFAULT))
-
-        c = load_config()
         c["gemini_retry_max"] = 0
         save_config(c)
         check("retry_max alt sınır 1", get_gemini_retry_max(), 1)
 
-        # 4) Boş liste yazılırsa varsayılana düşer (yedek model daima var).
-        assert set_fallback_models([]), "set_fallback_models([]) yazamadı"
-        check("boş fallback_models -> varsayılan", get_fallback_models(), list(FALLBACK_MODELS_DEFAULT))
+        # 4) Legacy migration: Groq artıkları + çoklu anahtar + eski model silinir.
+        save_config(
+            {
+                "gemini_api_key": "AIzaSy_0000000000000000",
+                "gemini_api_keys": ["AIzaSy_0000000000000000", "AIzaSy_1111111111111111"],
+                "gemini_model": "gemini-3.8-flash",
+                "groq_api_key": "gsk_legacy",
+                "groq_model": "openai/gpt-oss-120b",
+                "groq_routing_enabled": True,
+            }
+        )
+        c = load_config()
+        check("migration: groq_api_key silindi", "groq_api_key" in c, False)
+        check("migration: groq_model silindi", "groq_model" in c, False)
+        check("migration: groq_routing silindi", "groq_routing_enabled" in c, False)
+        check("migration: çoklu anahtar -> tek", c.get("gemini_api_keys"), ["AIzaSy_0000000000000000"])
+        check("migration: model -> flash-lite", get_model(), "gemini-3.5-flash-lite")
+        check("migration sonrası anahtar sayısı", len(get_gemini_api_keys()), 1)
     finally:
         APP_DATA_DIR, CONFIG_FILE = orig_dir, orig_file
         shutil.rmtree(tmp, ignore_errors=True)

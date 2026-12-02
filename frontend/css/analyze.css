@@ -1,0 +1,328 @@
+/* İmaj Analizi penceresi (Faz 4): sol koyu cmd + sağ beyaz değerlendirme paneli. */
+
+:root {
+  --bg: #0a0a0a;
+  --panel: #121212;
+  --border: #222222;
+  --text: #e7e7e7;
+  --muted: #8a8a8a;
+  --accent: #2f81f7;
+  --accent-hover: #4a94ff;
+  --success: #3fb950;
+  --danger: #f85149;
+  --paper: #ffffff;
+  --ink: #1a1a1a;
+  --ink-muted: #6b6b6b;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter,
+    Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.analyze-app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Üst bar ---------- */
+
+.analyze-topbar {
+  flex: 0 0 auto;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.analyze-brand {
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.03em;
+}
+
+.analyze-project {
+  color: var(--muted);
+  font-size: 12px;
+  font-family: Consolas, "Courier New", monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Çerçeve ---------- */
+
+.analyze-frame {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+
+/* ---------- Sol: cmd ---------- */
+
+.analyze-left {
+  flex: 1 1 50%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-right: 1px solid var(--border);
+  background: #000000;
+}
+
+.analyze-pane-header {
+  flex: 0 0 auto;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.analyze-pane-title {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.analyze-pane-title code {
+  font-family: Consolas, "Courier New", monospace;
+  color: var(--text);
+}
+
+.analyze-paste {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #1a1a1a;
+  color: var(--text-secondary, var(--muted));
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.analyze-paste:hover {
+  background: #262626;
+  color: var(--text);
+}
+
+.analyze-term {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 6px 4px;
+}
+
+/* ---------- Sağ: beyaz panel ---------- */
+
+.analyze-right {
+  flex: 1 1 50%;
+  min-width: 0;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-y: auto;
+}
+
+.analyze-panel {
+  padding: 26px 30px;
+  max-width: 640px;
+}
+
+.analyze-panel-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 12px;
+}
+
+.analyze-hint-text {
+  font-size: 13px;
+  color: var(--ink-muted);
+  margin-bottom: 18px;
+}
+
+.analyze-hint-text code {
+  font-family: Consolas, "Courier New", monospace;
+  background: #f0f0f0;
+  border: 1px solid #e2e2e2;
+  border-radius: 3px;
+  padding: 1px 5px;
+  color: #1a1a1a;
+}
+
+.analyze-btn {
+  height: 42px;
+  padding: 0 26px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+
+.analyze-btn:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.analyze-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ---------- Durum / yükleniyor ---------- */
+
+.analyze-status {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid #cfe0fb;
+  border-radius: 8px;
+  background: #f2f7ff;
+  color: #1f4d8f;
+  font-size: 13px;
+}
+
+/* ---------- Sonuç ---------- */
+
+.analyze-result {
+  margin-top: 18px;
+}
+
+.score-wrap {
+  border: 1px solid #e2e2e2;
+  border-radius: 10px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  background: #fbfbfb;
+}
+
+.score-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.score-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.score-average {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.score-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.score-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.score-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.score-val {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.score-track {
+  height: 8px;
+  border-radius: 4px;
+  background: #eaeaea;
+  overflow: hidden;
+  margin-top: 5px;
+}
+
+.score-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.score-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.raw-wrap {
+  border: 1px solid #e2e2e2;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.raw-label {
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  background: #f4f4f4;
+  border-bottom: 1px solid #e2e2e2;
+}
+
+.raw-text {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #2b2b2b;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.analyze-error {
+  padding: 12px 14px;
+  border: 1px solid #f5c6c0;
+  border-radius: 8px;
+  background: #fdf1f0;
+  color: #b3261e;
+  font-size: 13px;
+}

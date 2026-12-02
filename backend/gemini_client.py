@@ -110,6 +110,11 @@ def _build_generate_config(system_instruction=None, include_thinking=True, max_o
 
     `include_thinking=False` -> ThinkingConfig EKLENMEZ (model ThinkingConfig'i
     desteklemiyorsa güvenli geri dönüş için).
+
+    `thinking_budget == 0` (KAPALI) iken thinking_config HIC GONDERILMEZ:
+    gemini-3.5-flash-lite bu alanı istekte `400 INVALID_ARGUMENT` ile reddeder
+    (FAZ C canli dogrulamasi). Butce 0 iken alanin kendisini gondermenin bir
+    katkisi yok; bos-yanit korumasi zaten "dusunme token'i harcanmamasi" ile saglanir.
     """
     from google.genai import types
 
@@ -118,9 +123,10 @@ def _build_generate_config(system_instruction=None, include_thinking=True, max_o
     }
     if system_instruction:
         kwargs["system_instruction"] = system_instruction
-    if include_thinking:
+    budget = config_manager.gemini_thinking_budget()
+    if include_thinking and budget:
         kwargs["thinking_config"] = types.ThinkingConfig(
-            thinking_budget=config_manager.gemini_thinking_budget()
+            thinking_budget=budget
         )
     return types.GenerateContentConfig(**kwargs)
 
@@ -129,10 +135,14 @@ def _is_thinking_unsupported(exc):
     """Model `ThinkingConfig`'i desteklemiyorsa True (güvenli geri dönüş tetikler)."""
     code = getattr(exc, "code", None)
     text = (str(exc) + " " + str(getattr(exc, "details", "") or "")).lower()
-    if "thinking" not in text:
-        return False
     if code in (400, 422):
-        return True
+        # FAZ C: gemini-3.5-flash-lite thinking_config ile 400 dondurur ve
+        # hata metninde "thinking" gecmez ("invalid argument"). Bu durumda da
+        # ayarsiz yeniden deneme denenir (akip kirilmaz).
+        if "thinking" in text:
+            return True
+        if "invalid argument" in text or "invalid_argument" in text:
+            return True
     for needle in (
         "not supported",
         "unsupported",
@@ -416,8 +426,7 @@ def generate_chat_response(messages, model=None, on_wait=None, on_event=None, cr
 
     Anahtar 429/quota yerse otomatik olarak siradaki anahtara GECER; tum
     anahtarlar doluysa kota donene dek BEKLER (sonsuz — iptal: cancel_waiting()).
-    Groq'a veya baska bir saglayiciya ASLA gecilmez; promptlar yalnizca Gemini'den
-    uretilir.
+    Tek API: promptlar yalnizca Gemini'den (gemini-3.5-flash-lite) uretilir.
 
     critical=True  (varsayilan): bugunku davranis — kota donene dek bekle.
     critical=False (arka plan cagrilar; MEMORY FAZ 2 damitmasi): hicbir kosulda
@@ -683,7 +692,7 @@ def embed_text(text, model=None, critical=False):
     Havuzlu ve QUOTA-FARKINDA: `critical=False` (varsayilan) oldugu icin hicbir
     kosulda sonsuz beklemez. Kota/gecersiz anahtarlarda siradaki anahtara gecer;
     hicbir anahtar basaramazsa `{"success": False, "skipped": True, "error": ...}`
-    doner. Groq'a ASLA gecilmez. Vektor dict'i: {"success": True, "values": [...],
+    doner. Vektor dict'i: {"success": True, "values": [...],
     "dim": N, "model": str, "switch_count": G} veya guvenli hata dict'i.
     """
     text = (text or "").strip()
@@ -1099,10 +1108,19 @@ def _self_test():
             assert captured and captured[0] is not None, "config gonderilmeli"
             cfg = captured[0]
             assert getattr(cfg, "max_output_tokens", None) == 4096, cfg
+            # FAZ C: butce 0 (KAPALI) iken thinking_config HIC gonderilmez
+            # (gemini-3.5-flash-lite bu alanla 400 dondurur).
             tc = getattr(cfg, "thinking_config", None)
-            assert tc is not None and getattr(tc, "thinking_budget", None) == 0, tc
+            assert tc is None, ("butce 0 iken thinking_config gonderilmemeli", tc)
             assert getattr(cfg, "system_instruction", None), "system_instruction kaybolmamali"
-            print("[OK] 13) F2: max_output_tokens + thinking_config cagriya uygulaniyor")
+            # Butce >0 iken alan gonderilir (destekleyen modeller icin).
+            cm.gemini_thinking_budget = lambda: 512
+            r2 = generate_chat_response(msgs_sys)
+            assert r2["success"] is True, r2
+            cfg2 = captured[-1]
+            tc2 = getattr(cfg2, "thinking_config", None)
+            assert tc2 is not None and getattr(tc2, "thinking_budget", None) == 512, cfg2
+            print("[OK] 13) F2: butce 0 -> thinking_config YOK; butce>0 -> VAR")
         finally:
             cm.get_max_output_tokens = o_budget
             cm.gemini_thinking_budget = o_think
@@ -1125,6 +1143,8 @@ def _self_test():
         class _UnsupC:
             models = _UnsupM()
 
+        o_think2 = cm.gemini_thinking_budget
+        cm.gemini_thinking_budget = lambda: 512  # alan GONDERILSIN diye acik
         cm.get_gemini_api_keys = lambda: [K1]
         cm.get_gemini_api_key = lambda: K1
         globals()["_make_client"] = lambda api_key: _UnsupC()
@@ -1139,6 +1159,37 @@ def _self_test():
             assert last_cfg is not None and getattr(last_cfg, "thinking_config", None) is None, last_cfg
             print("[OK] 14) F2: thinking desteklenmezse ayarsiz tekrar dener (guvenli geri donus)")
         finally:
+            cm.gemini_thinking_budget = o_think2
+            globals()["_make_client"] = orig_factory
+
+        # --- 14b) FAZ C: "invalid argument" (thinking gecmeyen 400) da ayarsiz
+        #     yeniden deneme tetikler (gemini-3.5-flash-lite davranisi). ---
+        calls_b = {"n": 0, "configs": []}
+
+        class _InvArgM:
+            def generate_content(self, model=None, contents=None, **kw):
+                calls_b["n"] += 1
+                calls_b["configs"].append(kw.get("config"))
+                cfg = kw.get("config")
+                if cfg is not None and getattr(cfg, "thinking_config", None) is not None:
+                    raise _FakeAPIError(400, "Request contains an invalid argument.")
+                return _FakeResponse("cevap")
+
+        class _InvArgC:
+            models = _InvArgM()
+
+        cm.gemini_thinking_budget = lambda: 512
+        globals()["_make_client"] = lambda api_key: _InvArgC()
+        kp.get_pool().clear_cooldown(); kp.get_pool()._index = 0
+        try:
+            r = generate_chat_response(msgs)
+            assert r["success"] is True, r
+            assert calls_b["n"] >= 2, calls_b
+            last_b = calls_b["configs"][-1]
+            assert last_b is not None and getattr(last_b, "thinking_config", None) is None, last_b
+            print("[OK] 14b) F2: 'invalid argument' 400 -> thinking'siz tekrar dener")
+        finally:
+            cm.gemini_thinking_budget = o_think2
             globals()["_make_client"] = orig_factory
 
         # --- 15) F3: guvenli metin cikarma + finish_reason + bos yanit sinifi ---

@@ -1,4 +1,4 @@
-"""memory_store.py — AgentSpace kalıcı hafızası (MEMORY FAZ 1).
+"""memory_store.py — Agent Solis kalıcı hafızası (MEMORY FAZ 1).
 
 Neden var:
     Bugüne kadar sohbet hafızası yalnızca RAM'deydi (chat_service, "session-only"):
@@ -24,6 +24,7 @@ FAZ 2 KAPSAMI (bu dosyada): anlatım bloğu `build_context_pack` (system rolünd
     (Embedding/anlamsal arama + panel MEMORY FAZ 3.)
 """
 
+import json
 import logging
 import os
 import re
@@ -251,6 +252,21 @@ class MemoryStore:
                     ON memories(project_id, kind, id);
                 CREATE INDEX IF NOT EXISTS idx_steps_project_status
                     ON steps(project_id, status, id);
+
+                CREATE TABLE IF NOT EXISTS plans(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL
+                        REFERENCES projects(id) ON DELETE CASCADE,
+                    goal TEXT,
+                    parts INTEGER NOT NULL,
+                    plan_json TEXT NOT NULL,
+                    current_part INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT,
+                    updated_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_plans_project_status
+                    ON plans(project_id, status, id);
                 """
             )
             row = cur.execute("SELECT version FROM schema_version").fetchone()
@@ -591,6 +607,140 @@ class MemoryStore:
             logger.warning("Hafıza: özet yazılamadı: %s", e)
             return False
 
+    # ---- üretim planı (N parçalama; FAZ D) ----
+
+    def set_plan(self, project_id, goal, parts, steps):
+        """Aktif planı yazar; projedeki eski aktif planı 'done' yapar.
+
+        `steps`: task_planner çıktısı ([{"no","title","scope","deliverable"}]).
+        Tek aktif plan prensibi: aynı projede ikinci hedef gelince ilki kapanır.
+        """
+        try:
+            parts = max(1, min(12, int(parts or 1)))
+            steps = [s for s in (steps or []) if isinstance(s, dict)][:parts]
+            if not steps:
+                return None
+            # parts asla adım sayısını aşmaz (tutarlılık garantisi)
+            parts = len(steps)
+            with self._lock:
+                self._conn.execute(
+                    "UPDATE plans SET status='done', updated_at=?"
+                    " WHERE project_id=? AND status='active'",
+                    (_now(), project_id),
+                )
+                cur = self._conn.execute(
+                    "INSERT INTO plans(project_id, goal, parts, plan_json,"
+                    " current_part, status, created_at, updated_at)"
+                    " VALUES (?,?,?,?,1,'active',?,?)",
+                    (
+                        project_id,
+                        (goal or "").strip(),
+                        parts,
+                        json.dumps(steps, ensure_ascii=False),
+                        _now(),
+                        _now(),
+                    ),
+                )
+                self._conn.commit()
+                return int(cur.lastrowid)
+        except (sqlite3.Error, TypeError, ValueError) as e:
+            self._rollback()
+            logger.warning("Hafıza: plan yazılamadı: %s", e)
+            return None
+
+    def get_plan(self, project_id):
+        """Aktif planı döner (steps JSON'dan liste); yoksa None."""
+        try:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT id, goal, parts, plan_json, current_part, status"
+                    " FROM plans WHERE project_id=? AND status='active'"
+                    " ORDER BY id DESC LIMIT 1",
+                    (project_id,),
+                ).fetchone()
+            if row is None:
+                return None
+            plan = dict(row)
+            try:
+                plan["steps"] = json.loads(plan.get("plan_json") or "[]")
+            except ValueError:
+                plan["steps"] = []
+            return plan
+        except sqlite3.Error:
+            return None
+
+    def advance_plan(self, project_id):
+        """Sıradaki parçaya geçer; aktif plan yoksa None döner.
+
+        Son parça geçildiyse plan 'done' olur ve None döner (bitti sinyali).
+        """
+        plan = self.get_plan(project_id)
+        if not plan:
+            return None
+        nxt = int(plan.get("current_part") or 1) + 1
+        try:
+            with self._lock:
+                if nxt > int(plan.get("parts") or 1):
+                    self._conn.execute(
+                        "UPDATE plans SET status='done', updated_at=? WHERE id=?",
+                        (_now(), plan["id"]),
+                    )
+                else:
+                    self._conn.execute(
+                        "UPDATE plans SET current_part=?, updated_at=? WHERE id=?",
+                        (nxt, _now(), plan["id"]),
+                    )
+                self._conn.commit()
+            return nxt if nxt <= int(plan.get("parts") or 1) else None
+        except sqlite3.Error as e:
+            self._rollback()
+            logger.warning("Hafıza: plan ilerletilemedi: %s", e)
+            return None
+
+    def clear_plan(self, project_id):
+        """Projedeki aktif planı kapatır ('sıfırlama' / yeni iş emri)."""
+        try:
+            with self._lock:
+                self._conn.execute(
+                    "UPDATE plans SET status='done', updated_at=?"
+                    " WHERE project_id=? AND status='active'",
+                    (_now(), project_id),
+                )
+                self._conn.commit()
+            return True
+        except sqlite3.Error:
+            self._rollback()
+            return False
+
+    def list_active_plans(self):
+        """Tüm projelerde AKTİF ve bitmemiş planları döner (FIX-3: yarım geliştirme).
+
+        Yalnızca `current_part < parts` olanlar (gerçekten yarım kalmışlar).
+        Her kayıt: {"path", "name", "goal", "parts", "current_part", "steps"}.
+        """
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT p.path AS path, p.name AS name, pl.goal AS goal,"
+                    " pl.parts AS parts, pl.current_part AS current_part,"
+                    " pl.plan_json AS plan_json"
+                    " FROM plans pl JOIN projects p ON p.id = pl.project_id"
+                    " WHERE pl.status='active' AND pl.current_part < pl.parts"
+                    " ORDER BY pl.updated_at DESC",
+                ).fetchall()
+            out = []
+            for row in rows or []:
+                item = dict(row)
+                try:
+                    item["steps"] = json.loads(item.get("plan_json") or "[]")
+                except ValueError:
+                    item["steps"] = []
+                item.pop("plan_json", None)
+                out.append(item)
+            return out
+        except sqlite3.Error:
+            return []
+
     # ---- adımlar ("şu an yapılan / yapılacak") ----
 
     def step_start(self, project_id, step_no, prompt, title=None):
@@ -753,6 +903,35 @@ class MemoryStore:
                 seen.add(_norm(also))
             block["items"].append(text)
             return True
+
+        # [0] ÜRETİM PLANI (kırpılmaz; model yalnızca sıradaki parçayı üretir)
+        plan = self.get_plan(project_id)
+        if plan and plan.get("steps"):
+            cur_no = int(plan.get("current_part") or 1)
+            total = int(plan.get("parts") or len(plan["steps"]))
+            b0 = {
+                "rank": None,
+                "header": "[0] ÜRETİM PLANI (SADECE sıradaki parçayı üret):",
+                "items": [
+                    "Toplam %d parça | Sıradaki: PARÇA %d/%d"
+                    % (total, min(cur_no, total), total)
+                ],
+            }
+            for st in plan["steps"][:12]:
+                no = st.get("no")
+                marker = "->" if no == cur_no else "  "
+                push(
+                    b0,
+                    '%s %s) %s — %s (çıktı: %s)'
+                    % (
+                        marker,
+                        no,
+                        _clip(st.get("title") or "", 80),
+                        _clip(st.get("scope") or "", 140),
+                        _clip(st.get("deliverable") or "", 120),
+                    ),
+                )
+            blocks.append(b0)
 
         # [1] PROJE AMACI + İLK İSTEKLER (korumalı; asla kırpılmaz)
         b1 = {
@@ -1439,7 +1618,7 @@ def get_store():
 def _self_test():
     import tempfile
 
-    tmp = tempfile.mkdtemp(prefix="agentspace_mem_")
+    tmp = tempfile.mkdtemp(prefix="Agent Solis_mem_")
     db = os.path.join(tmp, "memory_test.db")
     s = MemoryStore(db)
 
@@ -1458,7 +1637,7 @@ def _self_test():
     assert s.project_name(p1) == "ProjeA"
 
     # 2) İlk prompt (intent) BİREBİR ve pinned
-    first_prompt = "AgentSpace: tek seferlik isteği alt görevlere böl ve OpenCode'a gönder."
+    first_prompt = "Agent Solis: tek seferlik isteği alt görevlere böl ve OpenCode'a gönder."
     s.add_intent(p1, first_prompt)
     s.add_intent(p1, "Şimdi kota geçişi ekle")   # hedef değişimi
     intents = s.get_intents(p1)
@@ -1509,7 +1688,7 @@ def _self_test():
 
     # 7) brief
     assert s.get_brief(p1) == ""
-    s.set_brief(p1, "AgentSpace: otonom kodlama asistanı; hafıza fazı sürüyor.")
+    s.set_brief(p1, "Agent Solis: otonom kodlama asistanı; hafıza fazı sürüyor.")
     assert "hafıza fazı" in s.get_brief(p1)
 
     # 8) stats + forget (pinned KORUNUR)
@@ -1719,10 +1898,63 @@ def _self_test():
     assert migrated.list_memories(mp), "göç sonrası okuma çalışmalı"
     migrated.close()
 
+    # 25) FAZ D: üretim planı — yaz/oku/ilerleme/tek-aktif/silme + [0] bloğu
+    p5 = s.ensure_project(os.path.join(tmp, "ProjePlan"))
+    assert s.get_plan(p5) is None, "plansız projede plan yok"
+    steps5 = [
+        {"no": 1, "title": "Arayüz", "scope": "İskelet", "deliverable": "index.html"},
+        {"no": 2, "title": "Mantık", "scope": "Veri", "deliverable": "app.py"},
+        {"no": 3, "title": "Entegrasyon", "scope": "Bağla", "deliverable": "main.py"},
+    ]
+    assert s.set_plan(p5, "blog sitesi", 3, steps5) is not None
+    plan5 = s.get_plan(p5)
+    assert plan5["parts"] == 3 and plan5["current_part"] == 1, plan5
+    assert len(plan5["steps"]) == 3, plan5["steps"]
+    assert plan5["goal"] == "blog sitesi", plan5["goal"]
+    # FIX-3: yarım geliştirme listesi — aktif ve current_part < parts olanlar görünür.
+    yarim5 = [k for k in s.list_active_plans() if k.get("name") == "ProjePlan"]
+    assert len(yarim5) == 1 and yarim5[0]["current_part"] == 1 and yarim5[0]["parts"] == 3, yarim5
+    # [0] bloğu bağlam paketinde görünür ve satır imi doğru parçayı gösterir
+    pack5 = s.build_context_pack(p5)
+    assert "[0] ÜRETİM PLANI" in pack5, pack5
+    assert "Sıradaki: PARÇA 1/3" in pack5, pack5
+    assert "-> 1) Arayüz" in pack5, pack5
+    # ilerleme: 2 → 3 → bitti (None)
+    assert s.advance_plan(p5) == 2
+    assert s.get_plan(p5)["current_part"] == 2
+    assert s.advance_plan(p5) == 3
+    # FIX-3: current_part == parts iken listede YOK (bitmiş sayılır).
+    assert not [k for k in s.list_active_plans() if k.get("name") == "ProjePlan"], "current==parts bitmiş sayılır"
+    assert s.advance_plan(p5) is None, "son parça sonrası None (bitti)"
+    assert s.get_plan(p5) is None, "biten plan artık aktif değil"
+    # FIX-3: biten plan listeden de düşer.
+    assert not [k for k in s.list_active_plans() if k.get("name") == "ProjePlan"], "biten plan listede olmamalı"
+    # tek aktif plan: yenisi eskiyi kapatır
+    assert s.set_plan(p5, "birinci iş", 2, steps5[:2])
+    assert s.set_plan(p5, "ikinci iş", 3, steps5)
+    pactive = s.get_plan(p5)
+    assert pactive["goal"] == "ikinci iş", pactive
+    # clear_plan + geçersiz proje
+    assert s.clear_plan(p5) is True
+    assert s.get_plan(p5) is None
+    assert s.get_plan(999999) is None, "geçersiz proje id'sinde plan yok"
+    # parts clamp: 0 → 1; 99 → 12 (adım sayısıyla sınırlı: 12 verilirse 12 adım)
+    assert s.set_plan(p5, "clamp alt", 0, steps5[:1])
+    assert s.get_plan(p5)["parts"] == 1
+    steps12 = [
+        {"no": i, "title": "adım %d" % i, "scope": "", "deliverable": ""}
+        for i in range(1, 15)
+    ]
+    assert s.set_plan(p5, "clamp üst", 99, steps12)
+    assert s.get_plan(p5)["parts"] == 12
+    assert len(s.get_plan(p5)["steps"]) == 12
+    assert s.set_plan(p5, "boş adım yok", 3, []) is None, "steps boşsa yazma"
+    s.clear_plan(p5)
+
     s.close()
     print("[OK] memory_store self-test geçti (şema, izolasyon, intent/pinned, FTS, adım, "
           "kalıcılık, anlatım bloğu/bütçe/dedupe, damıtma yazıcıları, Faz 3: tercihler/"
-          "hibrit arama/budama/export-import/bakım/göç).")
+          "hibrit arama/budama/export-import/bakım/göç, FAZ D: üretim planı).")
 
 
 if __name__ == "__main__":

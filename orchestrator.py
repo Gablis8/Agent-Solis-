@@ -1,5 +1,5 @@
 """
-orchestrator.py - AgentSpace'in "Şef / Akış Yöneticisi" modülü.
+orchestrator.py - Agent Solis'in "Şef / Akış Yöneticisi" modülü.
 
 Bu modül; yüksek seviyeli bir yazılım isteğini (user_goal) alır, Google
 Gemini'nin generateContent REST endpoint'ini doğrudan HTTP POST ile çağırarak
@@ -36,8 +36,10 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 # Google Gemini generateContent REST endpoint'i (v1beta yolu).
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 
-# Varsayılan model (yapıcıda değiştirilebilir).
-DEFAULT_MODEL = "gemini-3.8-flash"
+# Varsayılan model (yapıcıda değiştirilebilir). NOT: Bu modül (orchestrator.py)
+# hiçbir yerden import edilmiyor — sadece referans dosyasıdır. Aktif model
+# backend/config_manager.py içindeki GEMINI_MODEL (gemini-3.5-flash-lite).
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 # Bir görevin tamamlandığını bildiren sinyal. Hem Gemini çıktısında hem de
 # ajan çıktısında aranır.
@@ -150,7 +152,7 @@ class StepResult:
 # ---------------------------------------------------------------------------
 
 class Orchestrator:
-    """AgentSpace akış yöneticisi.
+    """Agent Solis akış yöneticisi.
 
     Kullanım döngüsü şöyledir:
 
@@ -620,7 +622,7 @@ class Orchestrator:
 
     def _system_prompt(self) -> str:
         return (
-            "Sen 'agentspace' adlı otonom kodlama sisteminin akış yöneticisi / "
+            "Sen 'Agent Solis' adlı otonom kodlama sisteminin akış yöneticisi / "
             "orkestratörüsün. Yüksek seviyeli bir yazılım hedefi alır ve ayrı bir "
             "kodlama ajanının çalıştıracağı bir SONRAKİ kodlama adımının talimatını "
             "üretirsin. Kurallar:\n"

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AgentSpace</title>
+  <title>Agent Solis</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0a'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='18' fill='%232f81f7' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="vendor/xterm.css">
@@ -15,7 +15,7 @@
     <section id="screen-setup" class="screen">
       <div class="setup-card">
         <div class="brand">
-          <h1 class="brand-title">AgentSpace</h1>
+          <h1 class="brand-title">Agent Solis</h1>
           <p class="brand-subtitle">Your autonomous coding workspace.</p>
         </div>
 
@@ -31,7 +31,7 @@
           >
           <p id="setup-msg" class="form-error" hidden></p>
           <button id="save-continue-btn" class="btn btn-primary" type="button">Save &amp; Continue</button>
-          <p class="form-note">Your API key is stored locally on this computer. Model: gemini-3.8-flash (Google Gemini 3.8 Flash).</p>
+          <p class="form-note">Your API key is stored locally on this computer. Model: gemini-3.5-flash-lite (Google Gemini 3.5 Flash Lite).</p>
         </div>
       </div>
     </section>
@@ -63,10 +63,11 @@
     <!-- Main application -->
     <section id="screen-main" class="screen" hidden>
       <header class="topbar">
-        <span class="topbar-brand">AgentSpace</span>
+        <span class="topbar-brand">Agent Solis</span>
         <span id="topbar-folder" class="topbar-folder" title=""></span>
         <span class="topbar-spacer"></span>
-        <button id="topbar-api-btn" class="topbar-btn topbar-btn-accent" type="button" title="Gemini ve Groq API anahtarlarini yonet">API G&#304;R</button>
+        <button id="topbar-evil-btn" class="topbar-btn btn-evil" type="button" title="Evil Mode: otonom urun kesif ve teslim paneli">EV&#304;L</button>
+        <button id="topbar-api-btn" class="topbar-btn topbar-btn-accent" type="button" title="Gemini API anahtarini yonet">API G&#304;R</button>
         <button id="topbar-memory-btn" class="topbar-btn" type="button" title="Proje haf&#305;zas&#305;n&#305; g&#246;r&#252;nt&#252;le ve y&#246;net">HAFIZA</button>
         <button id="topbar-folder-btn" class="topbar-btn" type="button" title="Baska bir proje klasorune gec">PROJE KLAS&#304;R&#304; SE&#214;C</button>
       </header>
@@ -93,14 +94,14 @@
         </div>
         <div class="divider"></div>
         <aside class="chat-panel">
-          <div class="chat-header">AgentSpace</div>
+          <div class="chat-header">Agent Solis</div>
           <div id="chat-messages" class="chat-messages"></div>
           <div class="chat-input-row">
             <input
               id="chat-input"
               class="chat-input"
               type="text"
-              placeholder="Ask AgentSpace..."
+              placeholder="Ask Agent Solis..."
               autocomplete="off"
               spellcheck="false"
             />
@@ -163,6 +164,7 @@
           </div>
         </aside>
       </div>
+      <button id="analyze-btn" class="analyze-fab" type="button" title="&#304;maj Analizi: projenin frontend/UI imaj&#305;n&#305; otonom puanla">ANAL&#304;Z ET</button>
     </section>
 
     <!-- API yonetim modal (ust bar: API GIR) -->
@@ -175,32 +177,19 @@
         <div class="modal-body">
           <div class="modal-section-label">
             Google Gemini
-            <span class="modal-section-hint">en fazla 6 anahtar &#8212; ilk anahtar aktif kullan&#305;l&#305;r</span>
+            <span class="modal-section-hint">tek anahtar &#8212; model: gemini-3.5-flash-lite</span>
           </div>
           <div class="modal-key-list">
-            <div class="modal-key-row"><span class="modal-key-index">1</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 1 (ana anahtar)" autocomplete="off" spellcheck="false"></div>
-            <div class="modal-key-row"><span class="modal-key-index">2</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 2" autocomplete="off" spellcheck="false"></div>
-            <div class="modal-key-row"><span class="modal-key-index">3</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 3" autocomplete="off" spellcheck="false"></div>
-            <div class="modal-key-row"><span class="modal-key-index">4</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 4" autocomplete="off" spellcheck="false"></div>
-            <div class="modal-key-row"><span class="modal-key-index">5</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 5" autocomplete="off" spellcheck="false"></div>
-            <div class="modal-key-row"><span class="modal-key-index">6</span><input class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key 6" autocomplete="off" spellcheck="false"></div>
+            <div class="modal-key-row"><span class="modal-key-index">1</span><input id="gemini-key-input" class="field-input modal-key-input gemini-key-input" type="password" placeholder="Gemini API key" autocomplete="off" spellcheck="false"></div>
           </div>
 
           <div class="modal-section-label">
-            Groq
-            <span class="modal-section-hint">alt i&#351;ler i&#231;in &#8212; bo&#351; b&#305;rak&#305;l&#305;rsa mevcut korunur</span>
+            Groq (Evil Mode)
+            <span class="modal-section-hint">model: openai/gpt-oss-120b</span>
           </div>
-          <input id="groq-key-input" class="field-input" type="password" placeholder="Groq API key" autocomplete="off" spellcheck="false">
-          <div class="modal-key-row modal-groq-tools">
-            <button id="groq-test-btn" class="btn btn-secondary modal-mini-btn" type="button">Groq'u test et</button>
-            <span id="groq-test-msg" class="modal-inline-msg" hidden></span>
+          <div class="modal-key-list">
+            <div class="modal-key-row"><span class="modal-key-index">1</span><input id="groq-key-input" class="field-input modal-key-input" type="password" placeholder="Groq API key" autocomplete="off" spellcheck="false"></div>
           </div>
-          <label class="modal-toggle-row" for="groq-routing-toggle">
-            <input id="groq-routing-toggle" class="modal-toggle-input" type="checkbox">
-            <span class="modal-toggle-label">K&#252;&#231;&#252;k i&#351;leri Groq'a y&#246;nlendir</span>
-            <span class="modal-section-hint">dam&#305;tma + sohbet &#8212; kapal&#305;ysa her &#351;ey Gemini'de &#231;al&#305;&#351;&#305;r</span>
-          </label>
-          <div id="groq-routing-stats" class="modal-section-hint modal-stats"></div>
 
           <p id="api-modal-msg" class="modal-msg" hidden></p>
 
@@ -258,6 +247,72 @@
               <button id="memory-maintenance-btn" class="btn btn-secondary modal-mini-btn" type="button">Bak&#305;m</button>
             </div>
             <button id="memory-forget-all-btn" class="btn btn-danger modal-mini-btn" type="button">T&#252;m&#252;n&#252; sil</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Evil Mode kontrol paneli (ust bar: EV&#304;L) -->
+    <div id="evil-modal" class="modal-overlay" hidden>
+      <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="evil-modal-title">
+        <div class="modal-header">
+          <h2 id="evil-modal-title" class="modal-title">Evil Mode</h2>
+          <button id="evil-modal-close" class="modal-close" type="button" title="Kapat">&#10005;</button>
+        </div>
+        <div class="modal-body">
+          <div class="evil-status-row">
+            <span id="evil-status-chip" class="status-chip">kapali</span>
+            <span id="evil-active-idea" class="evil-active-idea">Aktif fikir yok</span>
+          </div>
+
+          <div class="modal-actions modal-actions-split">
+            <div class="modal-actions-left">
+              <button id="evil-start-btn" class="btn btn-primary modal-mini-btn" type="button">BA&#350;LAT</button>
+              <button id="evil-pause-btn" class="btn btn-secondary modal-mini-btn" type="button">DURAKLAT</button>
+            </div>
+            <button id="evil-stop-btn" class="btn btn-danger modal-mini-btn" type="button">EV&#304;L MODU DURDUR</button>
+          </div>
+
+          <div class="modal-section-label">
+            Geli&#351;tirmesi Yar&#305;m Kalanlar
+            <span class="modal-section-hint">plan&#305; bitmemi&#351; projeler</span>
+          </div>
+          <div id="evil-resume-list" class="memory-list evil-idea-list"></div>
+
+          <div class="modal-section-label">
+            Fikirler
+            <span id="evil-idea-count" class="modal-section-hint"></span>
+          </div>
+          <div id="evil-idea-list" class="memory-list evil-idea-list"></div>
+
+          <div class="modal-section-label">
+            Canl&#305; izleme
+          </div>
+          <div id="evil-log" class="review-trace-log evil-log"></div>
+
+          <div class="modal-section-label">
+            Ayarlar
+            <span class="modal-section-hint">Groq (GPT-OSS-120B) + davran&#305;&#351;</span>
+          </div>
+          <div class="modal-key-list">
+            <div class="modal-key-row"><span class="modal-key-index">G</span><input id="evil-groq-key" class="field-input modal-key-input" type="password" placeholder="Groq API key" autocomplete="off" spellcheck="false"></div>
+          </div>
+          <div class="evil-settings-grid">
+            <label class="evil-field"><span>Model</span><input id="evil-groq-model" class="field-input" type="text" placeholder="openai/gpt-oss-120b" spellcheck="false"></label>
+            <label class="evil-field"><span>Proje k&#246;k&#252;</span><input id="evil-root" class="field-input" type="text" placeholder="Documents\AgentSpace-Evil" spellcheck="false"></label>
+            <label class="evil-field"><span>G&#252;nl&#252;k limit</span><input id="evil-daily-limit" class="field-input" type="number" min="1" max="20" step="1"></label>
+          </div>
+          <button id="evil-open-root-btn" class="btn btn-secondary modal-mini-btn" type="button">PROJE K&#214;K&#220;N&#220; A&#199;</button>
+          <label class="modal-toggle-row" for="evil-auto-launch">
+            <input id="evil-auto-launch" class="modal-toggle-input" type="checkbox">
+            <span class="modal-toggle-label">opencode otomatik a&#231;</span>
+            <span class="modal-section-hint">teslimde cmd'ye yaz&#305;l&#305;r; TUI haz&#305;rl&#305;&#287;&#305; beklenir</span>
+          </label>
+
+          <p id="evil-msg" class="modal-msg" hidden></p>
+
+          <div class="modal-actions">
+            <button id="evil-settings-save" class="btn btn-primary" type="button">KAYDET</button>
           </div>
         </div>
       </div>

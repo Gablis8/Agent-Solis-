@@ -10,15 +10,15 @@ from backend.gemini_client import generate_chat_response
 
 logger = logging.getLogger(__name__)
 
-APPROVED_COMMIT_MESSAGE = "AgentSpace: baseline checkpoint"
-ACCEPT_COMMIT_MESSAGE = "AgentSpace: accept reviewed changes"
+APPROVED_COMMIT_MESSAGE = "Agent Solis: baseline checkpoint"
+ACCEPT_COMMIT_MESSAGE = "Agent Solis: accept reviewed changes"
 GIT_TIMEOUT = 60
 _COMMIT_MSG_MAX = 40
 
 _KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,}")
 
 GITIGNORE_CONTENT = """\
-# AgentSpace auto-generated .gitignore
+# Agent Solis auto-generated .gitignore
 # Python
 __pycache__/
 *.py[cod]
@@ -113,7 +113,7 @@ def ensure_git_repo(folder):
 
     If already a repo, returns immediately.
     If not, initializes Git, creates a .gitignore if needed, and makes
-    an initial baseline commit representing the pre-AgentSpace state.
+    an initial baseline commit representing the pre-Agent Solis state.
     """
     if not folder or not os.path.isdir(folder):
         return {"ok": False, "error": "Project Folder seçilmemiş."}
@@ -363,7 +363,7 @@ def build_fix_prompt_request(feedback):
 
     git_block = "\n".join(git_lines) if git_lines else "(git bilgisi yok)"
 
-    PROMPT = """You are a senior coding-agent prompt architect for the AgentSpace desktop app. \
+    PROMPT = """You are a senior coding-agent prompt architect for the Agent Solis desktop app. \
 A user reviewed the current state of the project and is not satisfied. \
 Your ONLY job is to produce a concise, technically precise, and directly actionable FIX PROMPT that will be handed to a coding agent (OpenCode). \
 Do NOT respond as a chat assistant. Do NOT write "Anladım", "Tabii, yardımcı olayım", "Bu sorunu çözebiliriz", or any chatty/polite filler. \
@@ -394,7 +394,7 @@ Concrete changes required.
 
 CONSTRAINTS
 - Do not break currently working features.
-- Keep the AgentSpace Project Folder architecture unchanged; no "Project File" feature.
+- Keep the Agent Solis Project Folder architecture unchanged; no "Project File" feature.
 - Never expose the API key to the frontend or to logs.
 - CMD 1 must keep its real embedded Windows terminal behavior.
 - There is no CMD 2 anymore; the right panel is the Review panel.
@@ -413,7 +413,7 @@ If the user feedback is vague, never answer with "please clarify". Infer the mos
 ------
 
 PROJECT CONTEXT:
-- App: AgentSpace desktop (PySide6 + Qt WebEngine + Python backend)
+- App: Agent Solis desktop (PySide6 + Qt WebEngine + Python backend)
 - Model used by the AI backend: {model}
 - Project Folder: {folder}
 

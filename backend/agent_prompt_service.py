@@ -1,9 +1,9 @@
 """
-agent_prompt_service.py — AgentSpace otomatik kodlama-prompt servisi.
+agent_prompt_service.py — Agent Solis otomatik kodlama-prompt servisi.
 
 Akis:
     kullanici (chat)  ->  Gemini (kontrat talimati ile)  ->  kodlama promptu
-                     ->  [AGENTSPACE_PROMPT]...[/AGENTSPACE_PROMPT]  icinde doner
+                     ->  [AGENT_SOLIS_PROMPT]...[/AGENT_SOLIS_PROMPT]  icinde doner
                      ->  prompt_detector.extract_agent_prompt() ayiklar
                      ->  OpenCode'a otomatik gonderilir (bridge)
                      ->  sonuc terminalden alinir
@@ -40,12 +40,12 @@ DEFAULT_MAX_ROUNDS = 30
 _CONTEXT_OUTPUT_LIMIT = 4000
 
 CONTRACT_INSTRUCTION = (
-    "Sen AgentSpace'in akis planlayicisisin: kullanici bir yazilim isi soyler, "
+    "Sen Agent Solis'in akis planlayicisisin: kullanici bir yazilim isi soyler, "
     "sen o isi yurutecek kodlama ajanina (OpenCode) verilecek teknik, dogrudan "
     "calistirilabilir bir prompt uretirsin.\n"
     "KURALLAR:\n"
-    "1) Bir kodlama promptu uretirsen onu TAMAMIYLA [AGENTSPACE_PROMPT] ve "
-    "[/AGENTSPACE_PROMPT] etiketlerinin ARASINA yaz. Etiketlerden once veya sonra "
+    "1) Bir kodlama promptu uretirsen onu TAMAMIYLA [AGENT_SOLIS_PROMPT] ve "
+    "[/AGENT_SOLIS_PROMPT] etiketlerinin ARASINA yaz. Etiketlerden once veya sonra "
     "kisa bir aciklama yazabilirsin (ornegin: 'Iste istedigin prompt:').\n"
     "2) Kullanici siradan bir sohbet mesaji (selam, soru, tesekkur) yazarsa normal "
     "cevap ver ve ETIKET KULLANMA.\n"
@@ -61,10 +61,10 @@ _CONTINUE_INSTRUCTION = (
     "Bir kodlama ajan (OpenCode) bir onceki adimi tamamladi. Terminal/test ciktisi:\n"
     "----\n{output}\n----\n\n"
     "Bu sonuca gore karar ver:\n"
-    "- Gorev tamamen tamamlandiysa sadece: TASK_COMPLETE yaz; [AGENTSPACE_PROMPT] "
+    "- Gorev tamamen tamamlandiysa sadece: TASK_COMPLETE yaz; [AGENT_SOLIS_PROMPT] "
     "etiketi KULLANMA.\n"
     "- Tamamlanmadiysa bir SONRAKI adimin calistirilabilir promptunu "
-    "[AGENTSPACE_PROMPT] ... [/AGENTSPACE_PROMPT] etiketleri arasinda uret "
+    "[AGENT_SOLIS_PROMPT] ... [/AGENT_SOLIS_PROMPT] etiketleri arasinda uret "
     "(kural 1'deki yapiyi koru)."
 )
 
@@ -270,12 +270,12 @@ def _run_offline_demo() -> None:
                     "success": True,
                     "text": (
                         "Iste istedigin prompt:\n"
-                        "[AGENTSPACE_PROMPT]\n"
+                        "[AGENT_SOLIS_PROMPT]\n"
                         "ROLE\nYou are a senior web engineer.\n"
                         "OBJECTIVE\nBuild a stylish web calculator that keeps history.\n"
                         "IMPLEMENTATION\nCreate index.html/app.js/style.css in the project folder.\n"
                         "TESTING\nRun the app and verify addition works.\n"
-                        "[/AGENTSPACE_PROMPT]\nIyi calismalar!"
+                        "[/AGENT_SOLIS_PROMPT]\nIyi calismalar!"
                     ),
                 }
             # Devam turlari: cikti hataliysa fix, degilse TASK_COMPLETE.
@@ -285,10 +285,10 @@ def _run_offline_demo() -> None:
                 return {
                     "success": True,
                     "text": (
-                        "[AGENTSPACE_PROMPT]\n"
+                        "[AGENT_SOLIS_PROMPT]\n"
                         "FIX: only fix the TypeError in the previous output; "
                         "do not change other features.\n"
-                        "[/AGENTSPACE_PROMPT]"
+                        "[/AGENT_SOLIS_PROMPT]"
                     ),
                 }
             return {"success": True, "text": "TASK_COMPLETE gorev basariyla tamamlandi."}

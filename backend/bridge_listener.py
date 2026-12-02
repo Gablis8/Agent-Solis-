@@ -1,7 +1,7 @@
 """
-bridge_listener.py — AgentSpace OTONOM DÖNGÜ TETİKLEYİCİSİ (Gemini <-> OpenCode köprüsü).
+bridge_listener.py — Agent Solis OTONOM DÖNGÜ TETİKLEYİCİSİ (Gemini <-> OpenCode köprüsü).
 
-Bu modül, AgentSpace'in asıl amacı olan "otonom kodlama" döngüsünü kapatır:
+Bu modül, Agent Solis'in asıl amacı olan "otonom kodlama" döngüsünü kapatır:
 
     ┌──────────────┐   prompt      ┌──────────────┐   yaz + Enter   ┌────────────────┐
     │  Orchestrator│──────────────►│  OpenCode    │─────────────────►│ OpenCode (yazıyor│
@@ -321,7 +321,7 @@ class OpenCodeBridge:
         prompt = (prompt or "").rstrip()
         return (
             f"{prompt}\n\n"
-            "--- OUTPUT CONTRACT (AgentSpace otomatik kopru) ---\n"
+            "--- OUTPUT CONTRACT (Agent Solis otomatik kopru) ---\n"
             "Gorev tamamlaninca, son mesajinin EN SON satirina kelimesi kelimesine "
             f"su isareti ekle:\n{self._marker}\n"
             "Bu sadece bitis bildirimidir; kod degisikliklerini dosyalara yazmaya devam et."

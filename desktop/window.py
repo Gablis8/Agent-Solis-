@@ -10,7 +10,7 @@ from desktop.bridge import Bridge
 from paths import frontend_file
 
 logger = logging.getLogger(__name__)
-APP_TITLE = "AgentSpace"
+APP_TITLE = "Agent Solis"
 
 
 class MainWindow(QMainWindow):
@@ -60,6 +60,11 @@ class MainWindow(QMainWindow):
             self.bridge.cancelWaiting()
         except Exception as e:
             logger.debug("cancelWaiting failed: %s", type(e).__name__)
+        # İMAJ ANALİZİ: ayrı analiz penceresi de kapatılsın (terminali kapanır).
+        try:
+            self.bridge.closeAnalysisWindow()
+        except Exception as e:
+            logger.debug("closeAnalysisWindow failed: %s", type(e).__name__)
         self.bridge.stopTerminals()
         self.view.stop()
         QTimer.singleShot(0, lambda: self.view.setHtml("<html><body></body></html>"))

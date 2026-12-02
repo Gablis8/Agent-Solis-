@@ -100,7 +100,7 @@ def _self_test():
 
     from backend import memory_store
 
-    tmp = tempfile.mkdtemp(prefix="agentspace_embed_")
+    tmp = tempfile.mkdtemp(prefix="Agent Solis_embed_")
     db = os.path.join(tmp, "embed.db")
     proj = os.path.join(tmp, "ProjeE")
     memory_store.reset_for_tests(db)

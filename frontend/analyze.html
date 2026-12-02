@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>İmaj Analizi</title>
+  <link rel="stylesheet" href="css/analyze.css">
+  <link rel="stylesheet" href="vendor/xterm.css">
+</head>
+<body>
+  <main class="analyze-app">
+    <header class="analyze-topbar">
+      <span class="analyze-brand">İmaj Analizi</span>
+      <span id="analyze-project" class="analyze-project" title="">—</span>
+    </header>
+
+    <div class="analyze-frame">
+      <!-- Sol: cmd terminali (ajan elle açılır) -->
+      <div class="analyze-left">
+        <div class="analyze-pane-header">
+          <span class="analyze-pane-title">cmd — ajanını burada aç (örn. <code>opencode</code>)</span>
+          <button id="term-paste-btn" class="analyze-paste" type="button" title="Panodaki metni terminale yapıştır">Yapıştır</button>
+        </div>
+        <div id="term2" class="analyze-term"></div>
+      </div>
+
+      <!-- Sağ: beyaz arka planlı değerlendirme paneli -->
+      <div class="analyze-right">
+        <div class="analyze-panel">
+          <h2 class="analyze-panel-title">UI İmaj Değerlendirmesi</h2>
+          <p id="analyze-hint" class="analyze-hint-text">
+            Soldaki cmd'de ajanını aç (örn. <code>opencode</code>). Ajan hazır
+            olduğunda aşağıdaki butona bas; sistem otomatik olarak frontend/UI'yi
+            okutur ve sonucu 7 kategoride 10 üzerinden puanlar.
+          </p>
+          <button id="analyze-btn" class="analyze-btn" type="button">ANALİZ ET</button>
+          <div id="analyze-status" class="analyze-status" hidden></div>
+          <div id="analyze-result" class="analyze-result" hidden></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/xterm-addon-fit.js"></script>
+  <script src="js/analyze.js"></script>
+</body>
+</html>

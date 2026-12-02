@@ -9,6 +9,9 @@ from winpty.enums import Backend
 logger = logging.getLogger(__name__)
 
 TERM_OPENCODE = 1
+# İMAJ ANALİZİ (Faz 2): analiz penceresinin cmd terminali. Ana OpenCode
+# terminalinden (TERM_OPENCODE) tamamen ayrıdır; yalnızca analiz akışında kullanılır.
+TERM_ANALIZ = 2
 
 INIT_DELAY = 0.5
 
@@ -92,11 +95,13 @@ class Terminal:
 
 
 class TerminalManager:
-    def __init__(self, on_data=None):
+    def __init__(self, on_data=None, term_ids=None):
         self.on_data = on_data
-        self._terminals = {
-            TERM_OPENCODE: Terminal(TERM_OPENCODE, self._emit),
-        }
+        # Varsayılan: yalnızca OpenCode terminali (mevcut davranış korunur).
+        # İmaj analizi penceresi (Faz 3) term_ids=(TERM_ANALIZ,) ile kendi
+        # terminalini açar; ana akışa dokunulmaz.
+        ids = term_ids if term_ids is not None else (TERM_OPENCODE,)
+        self._terminals = {tid: Terminal(tid, self._emit) for tid in ids}
 
     def _emit(self, term_id, text):
         if self.on_data is not None:

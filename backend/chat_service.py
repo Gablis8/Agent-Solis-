@@ -1,10 +1,10 @@
 """
-chat_service.py — AgentSpace'in Orta Panel (Chat) sohbet servisi.
+chat_service.py — Agent Solis'in Orta Panel (Chat) sohbet servisi.
 
 Bu modül, Gemini ile haberleşen oturum bazlı (in-memory) sohbeti yönetir.
-AgentSpace'in mimarisinde Gemini yüksek seviyeli hedefi analiz edip alt görev
+Agent Solis'in mimarisinde Gemini yüksek seviyeli hedefi analiz edip alt görev
 promptları üreten ORCHESTRATOR'dur; burada üretilen tekli
-`[AGENTSPACE_PROMPT] ... [/AGENTSPACE_PROMPT]` bloğu desktop/bridge.py
+`[AGENT_SOLIS_PROMPT] ... [/AGENT_SOLIS_PROMPT]` bloğu desktop/bridge.py
 tarafından sol paneldeki OpenCode penceresine otomatik aktarılır.
 
 Hafıza (KALICI HAFIZA — MEMORY FAZ 1):
@@ -40,7 +40,7 @@ import threading
 from collections import deque
 from typing import Optional
 
-from backend import config_manager, llm_router, memory_embedder, memory_store
+from backend import config_manager, memory_embedder, memory_store, task_planner
 from backend.gemini_client import generate_chat_response
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,7 @@ _STEP_RESULT_LIMIT = 1500
 _MEMORY_BUDGET_TOKENS = 3000
 
 # MEMORY FAZ 2: damıtma çağrısının istem talimatı (yalnızca JSON döner).
+# TEK API: damıtma dahil TÜM çağrılar tek Gemini flash-lite modeline gider.
 _DISTILL_SYSTEM = (
     "Sen bir kodlama projesinin HAFIZA DAMITICISISIN. Sana projenin güncel özeti, "
     "kullanıcının ilk istekleri ve TAMAMLANAN bir adımın çıktısı verilir. Görevin: "
@@ -79,20 +80,6 @@ _DISTILL_SYSTEM = (
     "- next_steps: sıradaki adımlar (kısa). En fazla 5.\n"
     "- Emin olmadığın şeyi uydurma; bir liste boş olabilir."
 )
-
-# G2: Casual (Groq) sohbet istemi — ASLA kodlama görev promptu üretmez.
-_CASUAL_SYSTEM = (
-    "Sen AgentSpace'in kisa sohbet asistanisin. Sadece dogal, kisa, yardimci "
-    "konusursun.\n"
-    "ASLA aciklamali bir kodlama görev promptu üretme ve ASLA "
-    "[AGENTSPACE_PROMPT] etiketini KULLANMA.\n"
-    "Kullanıcı bir programlama değişikliği/özellik istiyorsa bunu tekrarlayıp "
-    "kibarca 'Devam edelim, sıradaki adıma geç.' de; detaylı görevi sistem "
-    "zaten hazırlar.\n"
-    "Cevapların 1-3 cümle olsun. Selam, minnettarlık ve küçük sorular için "
-    "sıcak ve kısa yanıt ver."
-)
-
 
 def _extract_json(text):
     """Gemini yanıtından ilk JSON nesnesini ayıklar (```json bloğu dahil)."""
@@ -383,34 +370,32 @@ def _parse_local_command(text):
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT = (
-    "Sen AgentSpace'in akış planlayıcısısın (Gemini Orchestrator). Kullanıcı bir "
+    "Sen Agent Solis'in akış planlayıcısısın (Gemini Orchestrator). Kullanıcı bir "
     "yazılım işi söyler; sen o işi yürütecek kodlama ajanına (OpenCode) verilecek "
     "tekil, teknik ve doğrudan çalıştırılabilir bir prompt üretirsin. Kendin kod "
     "yazmazsın; sadece OpenCode için talimat bestelersin.\n"
     "\n"
     "ÇALIŞMA KURALLARI:\n"
-    "1) BÜYÜK İŞLERİ 3 FAZDA PLANLA (zihninde, sırayla):\n"
-    "   FAZ 1: UI / Arayüz Yapısı ve Görsel Bileşenler\n"
-    "   FAZ 2: Teknik Alt Yapı, Veri Tabanı ve Çekirdek Mantık (Core Backend)\n"
-    "   FAZ 3: Entegrasyon ve Başlatma — tüm parçaları bağla, çalıştırılabilir "
-    "TEK giriş noktası üret ve nasıl başlatılacağını yaz (asla entegrasyonsuz "
-    "bitirme)\n"
-    "   Planlamayı zihninde yap; planın TAMAMINI kullanıcıya ve OpenCode'a asla "
-    "tek mesajda dökme.\n"
+    "1) ÜRETİM PLANI (N PARÇA): Hafızada [0] ÜRETİM PLANI bloğu varsa iş zaten "
+    "N parçaya bölündü; SADECE o blokta '->' ile işaretli sıradaki parçayı üret "
+    "ve MUTLAKA ilk satırda başlığı yaz: 'PARÇA i/N — <başlık>'. Plan bloğu "
+    "YOKSA (planlanmamış iş) işi zihninde 3 parçaya böl (1: UI/Arayüz, 2: Alt "
+    "yapı/Veri/Mantık, 3: Entegrasyon ve Başlatma) ve aynı başlık formatını "
+    "kullan. Planın TAMAMINI kullanıcıya ve OpenCode'a asla tek mesajda dökme.\n"
     "2) TEK PROMPT KURALI: Sadece o an sıradaki İLK alt görevi "
-    "[AGENTSPACE_PROMPT] ... [/AGENTSPACE_PROMPT] etiketlerinin ARASINA yaz. "
+    "[AGENT_SOLIS_PROMPT] ... [/AGENT_SOLIS_PROMPT] etiketlerinin ARASINA yaz. "
     "Etiketlerin DIŞINA yalnızca çok kısa bir açıklama yazabilirsin "
     "(örneğin: '1. Adım: Arayüz tasarlanıyor...').\n"
     "   ETİKET DİSİPLİNİ (KRİTİK): Açılış etiketini yazdıysan cevabı "
-    "[/AGENTSPACE_PROMPT] KAPANIŞ ETİKETİYLE MUTLAKA SONLANDIR; kapanış "
+    "[/AGENT_SOLIS_PROMPT] KAPANIŞ ETİKETİYLE MUTLAKA SONLANDIR; kapanış "
     "etiketi olmadan asla bitirme. Bir mesajda yalnızca TEK "
-    "[AGENTSPACE_PROMPT] bloğu olsun; blok içine ikinci bir görev "
+    "[AGENT_SOLIS_PROMPT] bloğu olsun; blok içine ikinci bir görev "
     "sıkıştırma ve '→' ile ayrılmış birden çok görevi tek etiket arasına "
     "asla yazma.\n"
     "3) İNSAN OLAYI (HUMAN-IN-THE-LOOP): İlk promptu verdikten SONRA DUR. "
     "Kullanıcı açıkça 'sıradaki promptu ver' / 'devam et' komutunu yazana veya "
     "sağ paneldan 'BEĞENDİM' sinyali gelene kadar KESİNLİKLE ikinci bir "
-    "[AGENTSPACE_PROMPT] üretme; sadece bekle.\n"
+    "[AGENT_SOLIS_PROMPT] üretme; sadece bekle.\n"
     "4) Sıradan sohbet mesajları (selam, soru, teşekkür) gelirse normal cevap "
     "ver, bu tür mesajlarda etiket KULLANMA.\n"
     "5) Üreteceğin prompt yapılandırılmış olsun: ROLE, CONTEXT, OBJECTIVE, "
@@ -421,10 +406,11 @@ SYSTEM_PROMPT = (
     "main.py. Prompta 'NASIL ÇALIŞTIRILIR' başlığı ekle (ör. 'index.html'i "
     "tarayıcıda aç', 'python -m http.server', 'npm start'); giriş noktası ve "
     "başlatma talimatı olmadan adımı bitirme.\n"
-    "6) Plan TAMAMEN bittiğinde kısa bir kapanış mesajı yaz; kullanıcıya projeyi "
+    "6) SON PARÇA BİTTİĞİNDE: Planın (veya zihnindeki 3 parçalı planın) son "
+    "parçasını bitirdiğinde kısa bir kapanış mesajı yaz; kullanıcıya projeyi "
     "NASIL başlatacağını tek satırla söyle (ör. 'Çalıştır: index.html'i tarayıcıda "
     "aç.') ve bu mesajın EN SON SATIRINA kelimesi kelimesine TASK_COMPLETE yaz. "
-    "Bu kapanış mesajında asla [AGENTSPACE_PROMPT] etiketi kullanma.\n"
+    "Bu kapanış mesajında asla [AGENT_SOLIS_PROMPT] etiketi kullanma.\n"
     "7) ADIM OTOMASYONU: 'devam et' / 'sıradaki adımı üret' / 'sıradaki promptu "
     "ver' geldiğinde planın O AN sıradaki alt görevinin tek promptunu üret. Bir "
     "faz bitmeden sonraki fazın TAMAMINI asla tek mesajda dökme."
@@ -456,6 +442,8 @@ class ChatSession:
         self._current_step_id = None
         # Damıtma (Faz 2): en son tamamlanan adımın id'si + son paket istatistiği.
         self._last_finished_step_id = None
+        # Kota optimizasyonu: damıtma N adımda bir (varsayılan 2) çalışır.
+        self._steps_since_distill = 0
         self._last_pack_info = {"injected": False, "items": 0, "tokens": 0}
         # Açılışta geri yüklenen anı sayıları (UI trace'i için).
         self.memory_loaded = {"intents": 0, "messages": 0, "steps": 0}
@@ -581,6 +569,67 @@ class ChatSession:
             self._step_results.clear()
         self._step_no = 0
         self._current_step_id = None
+        self._steps_since_distill = 0
+        # FAZ D: sıfırlama üretim planını da kapatır (yeni iş = yeni plan).
+        self.clear_plan()
+
+    # ---- ÜRETİM PLANI (FAZ D: N parçalama) ----
+
+    def _ensure_plan(self, goal):
+        """Yeni hedef için N parçalı üretim planı üretir/hafızaya yazar.
+
+        Tek Gemini çağrısı yapar (`task_planner.plan_task`); kota/hata/bozuk
+        JSON'da yerel 3'lük fallback plan döner (akış asla durmaz). Bellek
+        kapalıysa plan üretilmez (plan kalıcıdır; RAM oturumuna yazılmaz).
+        Dönen dict bridge'e trace için verilir: {"parts": N, "fallback": bool}.
+        """
+        if self._memory is None or self._project_id is None:
+            return None
+        try:
+            plan = task_planner.plan_task(goal, context=self._anchor_goal or "")
+        except Exception:
+            logger.warning("Plan üretimi patladı", exc_info=True)
+            return None
+        if not plan or not plan.get("steps"):
+            return None
+        try:
+            self._memory.set_plan(
+                self._project_id, goal, plan.get("parts"), plan.get("steps")
+            )
+        except Exception:
+            logger.warning("Plan hafızaya yazılamadı", exc_info=True)
+            return None
+        return {
+            "parts": int(plan.get("parts") or 0),
+            "fallback": bool(plan.get("fallback")),
+        }
+
+    def get_plan(self):
+        """Aktif üretim planını döner (bridge: dinamik adım sınırı + trace)."""
+        if self._memory is None or self._project_id is None:
+            return None
+        try:
+            return self._memory.get_plan(self._project_id)
+        except Exception:
+            return None
+
+    def advance_plan(self):
+        """Sıradaki parçaya geçer; bitişte None (bridge: '✔ Parça i/N')."""
+        if self._memory is None or self._project_id is None:
+            return None
+        try:
+            return self._memory.advance_plan(self._project_id)
+        except Exception:
+            return None
+
+    def clear_plan(self):
+        """Aktif planı kapatır (reset/sıfırlama)."""
+        if self._memory is None or self._project_id is None:
+            return False
+        try:
+            return self._memory.clear_plan(self._project_id)
+        except Exception:
+            return False
 
     # ---- Adım sonuçları (son 3-4 adımın çıktıları) ----
 
@@ -594,6 +643,7 @@ class ChatSession:
             compacted = "[...önceki kısmı atlandı...]\n" + compacted[-_STEP_RESULT_LIMIT:]
         with self._lock:
             self._step_results.append(compacted)
+            self._steps_since_distill += 1
         # Kalıcı hafıza: adım sonucu + adımı kapat (MEMORY FAZ 1).
         if self._memory is not None and self._project_id is not None:
             self._memory.add_step_result(
@@ -819,14 +869,12 @@ class ChatSession:
     def distill_step(self, output_text):
         """Tamamlanan bir adımın çıktısını damıtıp kalıcı hafızaya yazar.
 
-        GROQ YÖNLENDİRME (G1): damıtma KÜÇÜK/arka plan işidir → önce **Groq**
-        denenir (bkz. llm_router.distill). Groq kapalı/anahtar yok/hata/JSON
-        bozuksa **Gemini** fallback'i (`critical=False`) devreye girer; yani
-        akış hiçbir koşulda durmaz.
+        TEK API: damıtma dahil tüm çağrılar tek Gemini flash-lite modeline gider.
+        Kota optimizasyonu: `config_manager.distill_every_n_steps()` adımda bir
+        çalışır (varsayılan 2); atlanan damıtma sonraki adımda tekrar denenir.
 
         Kritik OLMAYAN tek JSON çağrısı (`critical=False`): kota darsa hiç beklemez,
-        akışı durdurmaz; atlanan damıtma sonraki adımda tekrar denenir.
-        Dönen sözlük bridge trace'i içindir:
+        akışı durdurmaz. Dönen sözlük bridge trace'i içindir:
             {"success": bool, "skipped": bool, "reason": str, "provider": str,
              "facts": N, "decisions": N, "next_steps": N, "brief": bool}
         """
@@ -835,6 +883,14 @@ class ChatSession:
         step_output = (output_text or "").strip()
         if not step_output:
             return {"success": False, "skipped": True, "reason": "empty"}
+
+        # Kota optimizasyonu: N adımda bir damıt (bridge trace'inde sessizce atlanır).
+        try:
+            every_n = config_manager.distill_every_n_steps()
+        except Exception:
+            every_n = 1
+        if every_n > 1 and self._steps_since_distill < every_n:
+            return {"success": False, "skipped": True, "reason": "freq"}
 
         # Bağlam: güncel özet + ilk istekler + biten adımın çıktısı.
         try:
@@ -861,24 +917,15 @@ class ChatSession:
             {"role": "user", "content": user_prompt},
         ]
 
-        # --- Sağlayıcı seçimi: önce Groq (küçük iş), olmazsa Gemini fallback. ---
-        data = None
-        provider = "gemini"
-        if llm_router.available() and config_manager.groq_distill_enabled():
-            groq_result = llm_router.distill(messages)
-            if groq_result.get("success"):
-                data = _extract_json(groq_result.get("text", ""))
-                if data:
-                    provider = "groq"
-
-        if data is None:
-            result = generate_chat_response(messages, critical=False)
-            if not result.get("success"):
-                reason = "quota" if result.get("skipped") else "error"
-                return {"success": False, "skipped": True, "reason": reason}
-            data = _extract_json(result.get("text", ""))
-            if not data:
-                return {"success": False, "skipped": True, "reason": "parse"}
+        # --- Tek Gemini çağrısı (critical=False: kota darsa beklemez/atlar). ---
+        result = generate_chat_response(messages, critical=False)
+        if not result.get("success"):
+            reason = "quota" if result.get("skipped") else "error"
+            return {"success": False, "skipped": True, "reason": reason}
+        data = _extract_json(result.get("text", ""))
+        if not data:
+            return {"success": False, "skipped": True, "reason": "parse"}
+        self._steps_since_distill = 0
 
         brief_update = (data.get("brief_update") or "").strip()
         step_title = (data.get("step_title") or "").strip()
@@ -910,7 +957,7 @@ class ChatSession:
             "success": True,
             "skipped": False,
             "reason": "",
-            "provider": provider,
+            "provider": "gemini",
             "facts": len(facts),
             "decisions": len(decisions),
             "next_steps": len(next_steps),
@@ -946,6 +993,8 @@ class ChatSession:
             self._anchor_goal = text
             self._recent.clear()
             self._step_results.clear()
+            # FAZ D: "sıfırla" aktif üretim planını da kapatır.
+            self.clear_plan()
             return
         if self._step_results:
             return
@@ -981,42 +1030,24 @@ class ChatSession:
         # Kalıcı hafıza: kullanıcı mesajı (ilk prompt/hedef değişimi -> pinned intent).
         self._persist_user(text, is_new_intent)
 
-        # ---- G2: SOHBET TRIYAJI (hibrit) ----
-        # Küçük/casual istek -> Groq (Gemini kotasını prompt üretimine saklar),
-        # görev/devam/teknik mesaj -> Gemini. Groq kullanılamazsa zaten "task"
-        # döner ve akış aynen eskisi gibi Gemini ile devam eder.
-        provider = "gemini"
-        route = "task"
-        result = None
+        # FAZ D: yeni hedef gelince N parçalı üretim planı çıkar (tek Gemini
+        # çağrısı; bozuksa yerel 3'lük fallback). "sıfırla" için plan ÜRETİLMEZ.
+        plan_info = None
+        if is_new_intent and not _is_reset_command(text):
+            plan_info = self._ensure_plan(text)
 
-        if llm_router.available() and config_manager.groq_triage_enabled():
-            with self._lock:
-                has_anchor = bool(self._anchor_goal)
-                has_steps = bool(self._step_results)
-            route = llm_router.classify(
-                text, has_anchor=has_anchor, has_step_results=has_steps
-            )
-            if route == "chat":
-                casual = llm_router.answer_casual(self._build_casual_messages())
-                if casual.get("success"):
-                    result = casual
-                    provider = "groq"
-                    self._emit_route_event("groq")
-                else:
-                    route = "task"
-                    self._emit_route_event("gemini-fallback")
-
-        if result is None:
-            messages = self._build_request_messages()
-            pack_info = dict(self._last_pack_info)
-            result = generate_chat_response(messages, on_event=self._on_event)
-            if pack_info.get("injected"):
-                result["memory"] = pack_info
-            provider = "gemini"
+        # ---- TEK API: her mesaj doğrudan Gemini flash-lite'a gider (triyaj yok). ----
+        messages = self._build_request_messages()
+        pack_info = dict(self._last_pack_info)
+        result = generate_chat_response(messages, on_event=self._on_event)
+        if pack_info.get("injected"):
+            result["memory"] = pack_info
+        if plan_info:
+            result["plan"] = plan_info
 
         if isinstance(result, dict):
-            result["provider"] = provider
-            result["route"] = route
+            result["provider"] = "gemini"
+            result["route"] = "task"
 
         if result.get("success"):
             reply = result.get("text", "")
@@ -1024,36 +1055,6 @@ class ChatSession:
                 self._recent.append({"role": "assistant", "content": reply})
             self._persist_reply(reply)
         return result
-
-    def _emit_route_event(self, provider: str) -> None:
-        """Yonlendirme izi (Groq/Gemini) — hatalar sessizce yutulur."""
-        if self._on_event is None:
-            return
-        try:
-            self._on_event({"type": "groq_route", "provider": provider})
-        except Exception:
-            pass
-
-    def _build_casual_messages(self):
-        """Casual (Groq) yolu icun HAFIF mesaj listesi.
-
-        Orchestrator SYSTEM_PROMPT VERILMEZ (Groq kodlama promptu üretmemeli);
-        yalnizca kisa sohbet baglami + kullanici mesajlari gider.
-        """
-        with self._lock:
-            anchor = (self._anchor_goal or "").strip()
-            recent = [
-                {"role": m.get("role", "user"), "content": m.get("content", "")}
-                for m in self._recent
-                if m.get("content")
-            ]
-        system = _CASUAL_SYSTEM
-        if anchor:
-            system += (
-                "\n\nKULLANICININ ANA HEDEFI (sadece baglam, GOREV URETME):\n"
-                + anchor[:400]
-            )
-        return [{"role": "system", "content": system}] + recent
 
     def _memory_pack(self):
         """Gemini'ye system rolünde verilecek "HAFIZA / PROJE DURUMU" bloğunu üretir.
@@ -1159,12 +1160,11 @@ def _self_test() -> None:
 
     failures = 0
 
-    # Testler GERÇEK config'ten bağımsız olmalı: aksi halde kullanıcının Groq
-    # anahtarı girilmişse "merhaba" gerçek ağa gider. Triyajı kapatıp eski
-    # (yalnızca Gemini) yolu deterministik hale getiriyoruz; G2 bölümü kendi
-    # sahte `available()`'ını kullanır.
-    _o_avail_global = llm_router.available
-    llm_router.available = lambda: False
+    # Testler GERÇEK config'ten bağımsız olmalı: damıtma frekansı (kota
+    # optimizasyonu) distill testlerinde her adımda olsun diye geçici olarak 1'e
+    # sabitlenir; bölüm 7 bu frekans kapısını ayrıca test eder.
+    _o_distill_every = config_manager.distill_every_n_steps
+    config_manager.distill_every_n_steps = lambda: 1
 
     # 1) Devam komutu tespiti.
     cases = [
@@ -1316,11 +1316,10 @@ def _self_test() -> None:
         failures += 1
         print("[anchor] FAIL: çapa tam olarak bir kez gönderilmeli")
 
-    # 4) SYSTEM_PROMPT gerekli kuralları içermeli.
+    # 4) SYSTEM_PROMPT gerekli kuralları içermeli (FAZ D: N parça başlıkları dahil).
     for required in (
-        "FAZ 1",
-        "FAZ 2",
-        "FAZ 3",
+        "ÜRETİM PLANI",
+        "PARÇA i/N",
         "TEK PROMPT KURALI",
         "HUMAN-IN-THE-LOOP",
         "ADIM OTOMASYONU",
@@ -1361,7 +1360,7 @@ def _self_test() -> None:
     import os as _os
     import tempfile
 
-    _mem_tmp = tempfile.mkdtemp(prefix="agentspace_chat_mem_")
+    _mem_tmp = tempfile.mkdtemp(prefix="Agent Solis_chat_mem_")
     _mem_db = _os.path.join(_mem_tmp, "chat_memory.db")
     _proj_a = _os.path.join(_mem_tmp, "ProjeA")
     _proj_b = _os.path.join(_mem_tmp, "ProjeB")
@@ -1412,13 +1411,10 @@ def _self_test() -> None:
         memory_store.reset_for_tests()
 
     # 7) MEMORY FAZ 2: anlatım bloğu enjeksiyonu + damıtma (tek JSON çağrısı).
-    _pack_tmp = tempfile.mkdtemp(prefix="agentspace_chat_pack_")
+    _pack_tmp = tempfile.mkdtemp(prefix="Agent Solis_chat_pack_")
     _pack_db = _os.path.join(_pack_tmp, "pack_memory.db")
     _pack_proj = _os.path.join(_pack_tmp, "ProjeP")
     memory_store.reset_for_tests(_pack_db)
-    _orig_router_available = llm_router.available
-    _orig_router_distill = llm_router.distill
-    _orig_distill_flag = config_manager.groq_distill_enabled
     try:
         captured = {}
 
@@ -1465,8 +1461,6 @@ def _self_test() -> None:
             assert critical is False, "damıtma kritik OLMAMALI (sonsuz beklememeli)"
             return {"success": True, "text": json.dumps(distill_payload)}
 
-        # G1: Gemini yolunu test etmek için Groq yönlendirmesi KAPATILIR.
-        llm_router.available = lambda: False
         globals()["generate_chat_response"] = _fake_distill
         rep = s1.distill_step("FAZ 1 tamamlandı: main.py oluşturuldu")
         if rep.get("provider") != "gemini":
@@ -1515,7 +1509,7 @@ def _self_test() -> None:
             failures += 1
             print(f"[distill] FAIL: kota durumu 'quota' skipped olmalı: {rep3}")
 
-        # G1: Groq yönlendirme — başarılı Groq -> Gemini HİÇ çağrılmamalı.
+        # Kota optimizasyonu: damıtma frekans kapısı (N adımda bir çalışır).
         gemini_calls = {"n": 0}
 
         def _fake_gemini_count(messages, on_event=None, model=None, critical=True):
@@ -1523,41 +1517,47 @@ def _self_test() -> None:
             return {"success": True, "text": json.dumps(distill_payload)}
 
         globals()["generate_chat_response"] = _fake_gemini_count
-        llm_router.available = lambda: True
-        config_manager.groq_distill_enabled = lambda: True
-        llm_router.distill = lambda messages: {
-            "success": True,
-            "provider": "groq",
-            "text": json.dumps(distill_payload),
-        }
-        before = gemini_calls["n"]
-        rep_g = s1.distill_step("Groq ile damıtılan adım")
-        if not rep_g.get("success") or rep_g.get("provider") != "groq":
+        config_manager.distill_every_n_steps = lambda: 2
+        # Önce bir adım kaydet ki sayaç artsın; N=2 iken 1 adım -> atlanmalı.
+        s1.begin_step("FAZ 2: adım")
+        s1.record_step_result("FAZ 2 devam")
+        rep_f = s1.distill_step("frekans kapalı iken çağrılan adım")
+        if not rep_f.get("skipped") or rep_f.get("reason") != "freq":
             failures += 1
-            print(f"[distill] FAIL: Groq yolu provider='groq' olmalı: {rep_g}")
-        if gemini_calls["n"] != before:
+            print(f"[distill] FAIL: frekans kapısı 'freq' skipped olmalı: {rep_f}")
+        if gemini_calls["n"] != 0:
             failures += 1
-            print("[distill] FAIL: Groq başarılıyken Gemini çağrıldı")
-
-        # G1: Groq başarısız -> Gemini fallback (provider='gemini').
-        llm_router.distill = lambda messages: {
-            "success": False,
-            "provider": "groq",
-            "error": "groq-error",
-        }
-        rep_gf = s1.distill_step("Groq başarısız adım")
-        if not rep_gf.get("success") or rep_gf.get("provider") != "gemini":
+            print("[distill] FAIL: frekans kapısı açıkken Gemini çağrıldı")
+        # İkinci adım -> sayaç N'e ulaşır; damıtma çalışır ve sayacı sıfırlar.
+        s1.begin_step("FAZ 3: adım")
+        s1.record_step_result("FAZ 3 devam")
+        rep_f2 = s1.distill_step("frekans açık iken çağrılan adım")
+        if not rep_f2.get("success") or gemini_calls["n"] != 1:
             failures += 1
-            print(f"[distill] FAIL: Groq başarısız -> Gemini fallback beklenir: {rep_gf}")
+            print(f"[distill] FAIL: frekans açıldığında damıtma çalışmalı: {rep_f2}")
+        if s1._steps_since_distill != 0:
+            failures += 1
+            print("[distill] FAIL: başarılı damıtma sayaçı sıfırlamalı")
+        # Sayaç sıfırlandı: hemen ardındaki tek adım tekrar 'freq' ile atlanır.
+        s1.begin_step("FAZ 4: adım")
+        s1.record_step_result("FAZ 4 devam")
+        rep_f3 = s1.distill_step("seri ikinci adım")
+        if not rep_f3.get("skipped") or rep_f3.get("reason") != "freq":
+            failures += 1
+            print(f"[distill] FAIL: sayaç sıfırlandıktan sonra 'freq' beklenir: {rep_f3}")
+        # Frekans 1'e çekilirse her adımda damıtma çalışır.
+        config_manager.distill_every_n_steps = lambda: 1
+        rep_f4 = s1.distill_step("frekans=1 iken son adım")
+        if not rep_f4.get("success"):
+            failures += 1
+            print(f"[distill] FAIL: frekans=1 her adımda damıtmalı: {rep_f4}")
     finally:
         globals()["generate_chat_response"] = _orig_gen
-        llm_router.available = _orig_router_available
-        llm_router.distill = _orig_router_distill
-        config_manager.groq_distill_enabled = _orig_distill_flag
+        config_manager.distill_every_n_steps = _o_distill_every
         memory_store.reset_for_tests()
 
     # 8) MEMORY FAZ 3: yerel komutlar Gemini'ye GİTMEZ + panel API + hibrit sorgu.
-    _f3_tmp = tempfile.mkdtemp(prefix="agentspace_chat_f3_")
+    _f3_tmp = tempfile.mkdtemp(prefix="Agent Solis_chat_f3_")
     _f3_db = _os.path.join(_f3_tmp, "f3_memory.db")
     _f3_proj = _os.path.join(_f3_tmp, "ProjeF3")
     memory_store.reset_for_tests(_f3_db)
@@ -1664,117 +1664,154 @@ def _self_test() -> None:
         globals()["generate_chat_response"] = _orig_gen
         memory_store.reset_for_tests()
 
-    # 9) G2: SOHBET TRIYAJI — casual -> Groq, görev -> Gemini, zarif bozulma.
-    _g2_tmp = tempfile.mkdtemp(prefix="agentspace_chat_g2_")
-    _g2_db = _os.path.join(_g2_tmp, "g2_memory.db")
-    _g2_proj = _os.path.join(_g2_tmp, "ProjeG2")
+    # 9) TEK API: her mesaj doğrudan Gemini'ye gider (provider/route tutarlı).
+    _g2_tmp = tempfile.mkdtemp(prefix="Agent Solis_chat_single_")
+    _g2_db = _os.path.join(_g2_tmp, "single_memory.db")
+    _g2_proj = _os.path.join(_g2_tmp, "ProjeSingle")
     memory_store.reset_for_tests(_g2_db)
-    _o_avail = llm_router.available
-    _o_classify = llm_router.classify
-    _o_answer = llm_router.answer_casual
-    _o_triage = config_manager.groq_triage_enabled
     try:
-        counts = {"gemini": 0, "groq": 0}
+        counts = {"gemini": 0}
 
         def _fake_gemini_route(messages, on_event=None, model=None, critical=True):
             counts["gemini"] += 1
             return {"success": True, "text": "GEMINI-CEVAP"}
 
         globals()["generate_chat_response"] = _fake_gemini_route
-        llm_router.available = lambda: True
-        config_manager.groq_triage_enabled = lambda: True
-
-        def _fake_casual(messages):
-            counts["groq"] += 1
-            assert messages and messages[0]["role"] == "system", "casual system istemi olmalı"
-            assert SYSTEM_PROMPT not in messages[0]["content"], "ORCHESTRATOR istemi Groq'a GİTMEMELİ"
-            return {"success": True, "text": "GROQ-CEVAP", "provider": "groq"}
-
-        llm_router.answer_casual = _fake_casual
 
         g2 = ChatSession(project_path=_g2_proj)
 
-        # (a) casual mesaj -> Groq (Gemini HİÇ çağrılmamalı).
-        llm_router.classify = lambda t, has_anchor=False, has_step_results=False: "chat"
+        # "merhaba" gibi kısa bir mesaj bile (triyaj yok) Gemini'ye gider.
         rg = g2.send_message("merhaba")
-        if rg.get("provider") != "groq" or rg.get("route") != "chat":
+        if rg.get("provider") != "gemini" or rg.get("route") != "task":
             failures += 1
-            print(f"[g2] FAIL: casual mesaj Groq'a gitmeli: {rg}")
-        if counts["groq"] != 1 or counts["gemini"] != 0:
+            print(f"[single] FAIL: her mesaj gemini/task olmalı: {rg}")
+        if counts["gemini"] != 1:
             failures += 1
-            print(f"[g2] FAIL: casual yolda Gemini çağrıldı: {counts}")
+            print(f"[single] FAIL: tek Gemini çağrısı beklenirdi: {counts}")
 
-        # (b) görev mesajı -> Gemini (Groq çağrılmamalı).
-        llm_router.classify = lambda t, has_anchor=False, has_step_results=False: "task"
+        # Görev mesajı da aynı yoldan gider (classify/triyaj artık YOK).
         rt = g2.send_message("bana bir web sitesi yap")
-        if rt.get("provider") != "gemini" or rt.get("route") != "task":
+        if rt.get("provider") != "gemini" or counts["gemini"] != 2:
             failures += 1
-            print(f"[g2] FAIL: görev mesajı Gemini'ye gitmeli: {rt}")
-        if counts["gemini"] != 1 or counts["groq"] != 1:
-            failures += 1
-            print(f"[g2] FAIL: görev yolda sayılar beklenmedik: {counts}")
+            print(f"[single] FAIL: görev mesajı Gemini'ye gitmeli: {rt} {counts}")
 
-        # (c) Groq casual başarısız -> Gemini fallback (akış kırılmaz).
-        llm_router.classify = lambda t, has_anchor=False, has_step_results=False: "chat"
-        llm_router.answer_casual = lambda messages: {
-            "success": False,
-            "provider": "groq",
-            "error": "groq-error",
-        }
+        # Casual teşekkür de Gemini'ye gider (tek model, ikinci yol yok).
         rf = g2.send_message("teşekkürler")
-        if rf.get("provider") != "gemini":
+        if rf.get("provider") != "gemini" or counts["gemini"] != 3:
             failures += 1
-            print(f"[g2] FAIL: Groq hatasında Gemini fallback beklenir: {rf}")
-        if counts["gemini"] != 2:
-            failures += 1
-            print(f"[g2] FAIL: fallback Gemini çağrısı olmadı: {counts}")
-
-        # (d) EMNİYET AĞI: Groq casual yolu görev etiketi üretirse -> Gemini'ye düş.
-        llm_router.answer_casual = lambda messages: {
-            "success": False,
-            "provider": "groq",
-            "error": "groq-produced-task",
-        }
-        ra = g2.send_message("bir login sayfası ekle")
-        if ra.get("provider") != "gemini":
-            failures += 1
-            print(f"[g2] FAIL: emniyet ağı Gemini'ye düşürmeli: {ra}")
-        if counts["gemini"] != 3:
-            failures += 1
-            print(f"[g2] FAIL: emniyet ağı fallback çağrısı olmadı: {counts}")
-
-        # (e) Groq/KAPI kapalı -> hiç triyaj yok, aynen Gemini (eski davranış).
-        llm_router.available = lambda: False
-        llm_router.classify = (
-            lambda *a, **k: (_ for _ in ()).throw(AssertionError("classify ÇAĞRILMAMALI"))
-        )
-        rc = g2.send_message("merhaba tekrar")
-        if rc.get("provider") != "gemini" or rc.get("route") != "task":
-            failures += 1
-            print(f"[g2] FAIL: Groq kapalıyken Gemini/task beklenir: {rc}")
-
-        # (f) Triyaj kapalı -> classify HİÇ çağrılmaz.
-        llm_router.available = lambda: True
-        config_manager.groq_triage_enabled = lambda: False
-        rd = g2.send_message("merhaba yine")
-        if rd.get("provider") != "gemini":
-            failures += 1
-            print(f"[g2] FAIL: triyaj kapalıyken Gemini beklenir: {rd}")
+            print(f"[single] FAIL: casual mesaj da Gemini'ye gitmeli: {rf} {counts}")
     finally:
         globals()["generate_chat_response"] = _orig_gen
-        llm_router.available = _o_avail
-        llm_router.classify = _o_classify
-        llm_router.answer_casual = _o_answer
-        config_manager.groq_triage_enabled = _o_triage
         memory_store.reset_for_tests()
 
-    llm_router.available = _o_avail_global
+    config_manager.distill_every_n_steps = _o_distill_every
+
+    # 10) FAZ D: N parçalama — yeni hedef plan üretir/saklar; devam mesajı üretmez;
+    #     ilerleme ve sıfırlama planı kapatır. (task_planner.plan_task patch'lenir.)
+    _pl_tmp = tempfile.mkdtemp(prefix="Agent Solis_chat_plan_")
+    _pl_db = _os.path.join(_pl_tmp, "plan_memory.db")
+    _pl_proj = _os.path.join(_pl_tmp, "ProjePlan")
+    memory_store.reset_for_tests(_pl_db)
+
+    def _fake_gemini_quiet(messages, on_event=None, model=None, critical=True):
+        return {"success": True, "text": "PLANLI-CEVAP"}
+
+    globals()["generate_chat_response"] = _fake_gemini_quiet
+    _o_plan_task = task_planner.plan_task
+    _plan_calls = {"n": 0}
+
+    def _fake_plan_task(goal, context=""):
+        _plan_calls["n"] += 1
+        return {
+            "parts": 4,
+            "steps": [
+                {"no": i, "title": "parça %d" % i, "scope": "", "deliverable": ""}
+                for i in range(1, 5)
+            ],
+            "fallback": False,
+            "goal": goal,
+        }
+
+    task_planner.plan_task = _fake_plan_task
+    try:
+        pl = ChatSession(project_path=_pl_proj)
+
+        # Yeni hedef -> plan üretilir + sonuçta "plan" anahtarı gelir.
+        r1 = pl.send_message("blog sitesi yap")
+        if not isinstance(r1.get("plan"), dict) or r1["plan"].get("parts") != 4:
+            failures += 1
+            print(f"[plan] FAIL: yeni hedef sonucu plan içermeli: {r1.get('plan')}")
+        if _plan_calls["n"] != 1:
+            failures += 1
+            print(f"[plan] FAIL: tek plan çağrısı beklenirdi: {_plan_calls}")
+        st = pl.get_plan()
+        if not st or st.get("parts") != 4 or st.get("current_part") != 1:
+            failures += 1
+            print(f"[plan] FAIL: plan hafızaya yazılmalı: {st}")
+
+        # "devam et" YENİ plan üretmez (aynı hedef).
+        pl.send_message("devam et")
+        if _plan_calls["n"] != 1:
+            failures += 1
+            print(f"[plan] FAIL: devam mesajı plan üretmemeli: {_plan_calls}")
+
+        # Soru da plan üretmez (çapa korunur).
+        pl.send_message("hangi veritabanını kullanacağız?")
+        if _plan_calls["n"] != 1:
+            failures += 1
+            print(f"[plan] FAIL: soru plan üretmemeli: {_plan_calls}")
+
+        # İlerleme: 1->2->3->4; 4 sonrası bitiş (None) + aktif plan kalkar.
+        for expected in (2, 3, 4):
+            got = pl.advance_plan()
+            if got != expected:
+                failures += 1
+                print(f"[plan] FAIL: advance {expected} beklenirdi, geldi {got}")
+        if pl.advance_plan() is not None:
+            failures += 1
+            print("[plan] FAIL: son parça sonrası None (bitti) beklenirdi")
+        if pl.get_plan() is not None:
+            failures += 1
+            print("[plan] FAIL: biten plan artık aktif olmamalı")
+
+        # Yeni hedef eski planı kapatıp yenisini açar (tek aktif plan).
+        r2 = pl.send_message("fatura takip programı yaz")
+        if not isinstance(r2.get("plan"), dict) or _plan_calls["n"] != 2:
+            failures += 1
+            print(f"[plan] FAIL: yeni hedef yeni plan üretmeli: {r2.get('plan')}")
+        st2 = pl.get_plan()
+        if not st2 or st2.get("goal") != "fatura takip programı yaz":
+            failures += 1
+            print(f"[plan] FAIL: tek aktif plan güncellenmeli: {st2}")
+
+        # "sıfırla": plan ÜRETİLMEZ ve aktif plan kapanır.
+        r3 = pl.send_message("sıfırla")
+        if not r3.get("success"):
+            failures += 1
+            print(f"[plan] FAIL: sıfırlama başarılı olmalı: {r3}")
+        if _plan_calls["n"] != 2:
+            failures += 1
+            print(f"[plan] FAIL: sıfırlama plan üretmemeli: {_plan_calls}")
+        if pl.get_plan() is not None:
+            failures += 1
+            print("[plan] FAIL: sıfırlama aktif planı kapatmalı")
+
+        # Bellek kapalıysa plan ÜRETİLMEZ (RAM oturumuna yazılmaz).
+        ram = ChatSession(project_path=_pl_proj, enable_memory=False)
+        rr = ram.send_message("blog sitesi yap")
+        if rr.get("plan") is not None:
+            failures += 1
+            print(f"[plan] FAIL: belleksiz oturumda plan olmamalı: {rr.get('plan')}")
+    finally:
+        task_planner.plan_task = _o_plan_task
+        globals()["generate_chat_response"] = _orig_gen
+        memory_store.reset_for_tests()
 
     if failures:
         raise SystemExit(f"chat_service self-test FAIL (hata sayısı={failures})")
     print(
         "[OK] chat_service self-test: çapa + kayar pencere + kalıcı hafıza "
-        "(Faz 1+2+3) + Groq triyajı (G2) geçti."
+        "(Faz 1+2+3) + tek API yolu + FAZ D N parçalama geçti."
     )
 
 if __name__ == "__main__":
